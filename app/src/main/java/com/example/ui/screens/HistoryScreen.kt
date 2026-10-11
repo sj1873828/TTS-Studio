@@ -39,11 +39,13 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
@@ -96,10 +98,12 @@ fun HistoryScreen(
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val localAudioDir by viewModel.localAudioDirectory.collectAsStateWithLifecycle()
     val telegramConfig by viewModel.telegramConfig.collectAsStateWithLifecycle()
+    val syncState by viewModel.webDavSyncState.collectAsStateWithLifecycle()
 
     var showSortMenu by remember { mutableStateOf(false) }
     var itemToDelete by remember { mutableStateOf<ExportedAudioEntity?>(null) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var showDeleteAllConfirm by remember { mutableStateOf(false) }
     var showDirectoryConfigDialog by remember { mutableStateOf(false) }
     var customDirInput by remember(localAudioDir) { mutableStateOf(localAudioDir) }
     var shareTelegramAudio by remember { mutableStateOf<ExportedAudioEntity?>(null) }
@@ -204,6 +208,29 @@ fun HistoryScreen(
         )
     }
 
+    // Delete ALL audios confirmation dialog
+    if (showDeleteAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAllConfirm = false },
+            title = { Text("Eliminar todos los audios") },
+            text = { Text("¿Estás seguro de que deseas eliminar todas las grabaciones de audio? Esta acción no se puede deshacer.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteAllAudios()
+                        showDeleteAllConfirm = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Eliminar Todos")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteAllConfirm = false }) { Text("Cancelar") }
+            }
+        )
+    }
+
     // Telegram User Picker for sharing
     shareTelegramAudio?.let { audio ->
         AlertDialog(
@@ -293,49 +320,85 @@ fun HistoryScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Historial de Grabaciones",
+                        text = "Audios",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
                 }
 
-                if (exportedAudios.isNotEmpty()) {
-                    Box {
-                        IconButton(onClick = { showSortMenu = true }) {
-                            Icon(imageVector = Icons.Default.Sort, contentDescription = "Ordenar")
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(
+                        onClick = { viewModel.syncAllAudiosToWebDav(showToast = true) },
+                        modifier = Modifier.size(32.dp).testTag("audios_sync_button")
+                    ) {
+                        if (syncState.isSyncing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Sync,
+                                contentDescription = "Sincronizar WebDAV (/audios)",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
-                        DropdownMenu(
-                            expanded = showSortMenu,
-                            onDismissRequest = { showSortMenu = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Más recientes primero") },
-                                onClick = {
-                                    viewModel.sortBy.value = AudioSortBy.DATE_DESC
-                                    showSortMenu = false
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Más antiguos primero") },
-                                onClick = {
-                                    viewModel.sortBy.value = AudioSortBy.DATE_ASC
-                                    showSortMenu = false
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Nombre (A-Z)") },
-                                onClick = {
-                                    viewModel.sortBy.value = AudioSortBy.NAME_ASC
-                                    showSortMenu = false
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Tamaño de archivo") },
-                                onClick = {
-                                    viewModel.sortBy.value = AudioSortBy.SIZE_DESC
-                                    showSortMenu = false
-                                }
-                            )
+                    }
+
+                    // Delete All Audios Trash Icon
+                    IconButton(
+                        onClick = { showDeleteAllConfirm = true },
+                        enabled = exportedAudios.isNotEmpty(),
+                        modifier = Modifier.size(32.dp).testTag("audios_delete_all_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Eliminar todos los audios",
+                            tint = if (exportedAudios.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    if (exportedAudios.isNotEmpty()) {
+                        Box {
+                            IconButton(onClick = { showSortMenu = true }) {
+                                Icon(imageVector = Icons.Default.Sort, contentDescription = "Ordenar")
+                            }
+                            DropdownMenu(
+                                expanded = showSortMenu,
+                                onDismissRequest = { showSortMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Más recientes primero") },
+                                    onClick = {
+                                        viewModel.sortBy.value = AudioSortBy.DATE_DESC
+                                        showSortMenu = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Más antiguos primero") },
+                                    onClick = {
+                                        viewModel.sortBy.value = AudioSortBy.DATE_ASC
+                                        showSortMenu = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Nombre (A-Z)") },
+                                    onClick = {
+                                        viewModel.sortBy.value = AudioSortBy.NAME_ASC
+                                        showSortMenu = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Tamaño de archivo") },
+                                    onClick = {
+                                        viewModel.sortBy.value = AudioSortBy.SIZE_DESC
+                                        showSortMenu = false
+                                    }
+                                )
+                            }
                         }
                     }
                 }

@@ -5,9 +5,11 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,8 +73,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -93,6 +98,10 @@ fun ReaderScreen(
 
     var showPermissionDialog by remember { mutableStateOf(false) }
     val paragraphListState = rememberLazyListState()
+
+    var selectedParagraphIndex by remember { mutableStateOf(-1) }
+    var lastClickTime by remember { mutableStateOf(0L) }
+    var lastClickedIndex by remember { mutableStateOf(-1) }
 
     // Auto-scroll to currently playing paragraph
     LaunchedEffect(ttsState.currentParagraphIndex) {
@@ -133,15 +142,126 @@ fun ReaderScreen(
         )
     }
 
+    val paragraphs = if (ttsState.paragraphs.isNotEmpty()) {
+        ttsState.paragraphs
+    } else {
+        inputText.split("\n+").map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
     LazyColumn(
+        state = paragraphListState,
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Floating Bubble Activation Card
         item {
             Spacer(modifier = Modifier.height(4.dp))
+        }
+
+        // 1. TOP: Lectura Párrafo a Párrafo Header
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.GraphicEq,
+                        contentDescription = null,
+                        tint = if (ttsState.playbackState == TtsPlaybackState.PLAYING) StatusPlaying else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Lectura Párrafo a Párrafo",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (paragraphs.isNotEmpty()) {
+                    val currentIdx = if (ttsState.currentParagraphIndex >= 0) ttsState.currentParagraphIndex + 1 else if (selectedParagraphIndex >= 0) selectedParagraphIndex + 1 else 0
+                    Box(
+                        modifier = Modifier
+                            .background(
+                                MaterialTheme.colorScheme.primaryContainer,
+                                RoundedCornerShape(12.dp)
+                            )
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = if (currentIdx > 0) "Párrafo $currentIdx / ${paragraphs.size}" else "${paragraphs.size} párrafos",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Paragraphs List Items
+        if (paragraphs.isEmpty()) {
+            item {
+                OutlinedCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No hay texto cargado. Escribe o pega texto en el área inferior para ver el desglose de párrafos.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        } else {
+            itemsIndexed(paragraphs) { index, paragraph ->
+                val isCurrentlyPlaying = (ttsState.currentParagraphIndex == index && ttsState.playbackState != TtsPlaybackState.IDLE)
+                val isSelected = (selectedParagraphIndex == index)
+
+                ParagraphItemCard(
+                    index = index,
+                    text = paragraph,
+                    isPlaying = isCurrentlyPlaying,
+                    isSelected = isSelected,
+                    isPaused = isCurrentlyPlaying && ttsState.playbackState == TtsPlaybackState.PAUSED,
+                    currentSentenceText = if (isCurrentlyPlaying) ttsState.currentSentenceText else "",
+                    onClick = {
+                        val now = System.currentTimeMillis()
+                        if (lastClickedIndex == index && (now - lastClickTime) < 1000L) {
+                            // Double click in < 1 second: Play starting from this paragraph onwards!
+                            selectedParagraphIndex = index
+                            lastClickTime = 0L
+                            lastClickedIndex = -1
+                            viewModel.playStartingFromParagraph(index)
+                        } else {
+                            // Single click: select paragraph & highlight yellowish
+                            selectedParagraphIndex = index
+                            lastClickTime = now
+                            lastClickedIndex = index
+                        }
+                    },
+                    onDoubleClick = {
+                        selectedParagraphIndex = index
+                        lastClickTime = 0L
+                        lastClickedIndex = -1
+                        viewModel.playStartingFromParagraph(index)
+                    }
+                )
+            }
+        }
+
+        // 3. Floating Bubble Activation Card
+        item {
             FloatingBubbleCard(
                 isActive = isFloatingBubbleActive,
                 onToggle = { enable ->
@@ -156,7 +276,7 @@ fun ReaderScreen(
             )
         }
 
-        // 2. Text Input & Controls Area
+        // 4. BOTTOM: Area Texto a Reproducir (al final de la página)
         item {
             ElevatedCard(
                 modifier = Modifier.fillMaxWidth(),
@@ -201,7 +321,10 @@ fun ReaderScreen(
                             }
 
                             IconButton(
-                                onClick = { viewModel.clearInputText() },
+                                onClick = {
+                                    viewModel.clearInputText()
+                                    selectedParagraphIndex = -1
+                                },
                                 modifier = Modifier
                                     .size(36.dp)
                                     .testTag("clear_text_button")
@@ -234,7 +357,7 @@ fun ReaderScreen(
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // Character & Paragraph stats
+                    // Character & Paragraph stats + Action buttons
                     val paragraphsCount = inputText.split("\n+").count { it.trim().isNotEmpty() }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -247,118 +370,40 @@ fun ReaderScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        TextButton(
-                            onClick = { viewModel.openExportDialog(inputText) },
-                            enabled = inputText.isNotBlank(),
-                            modifier = Modifier.testTag("export_audio_action_btn")
-                        ) {
-                            Icon(imageVector = Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Exportar Audio", fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            // "Leer todo" saves to history
+                            FilledTonalButton(
+                                onClick = {
+                                    if (inputText.isNotBlank()) {
+                                        viewModel.playCurrentText()
+                                    }
+                                },
+                                enabled = inputText.isNotBlank(),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Leer Todo", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+
+                            TextButton(
+                                onClick = { viewModel.openExportDialog(inputText) },
+                                enabled = inputText.isNotBlank(),
+                                modifier = Modifier.testTag("export_audio_action_btn"),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Exportar", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
             }
         }
 
-        // 3. Playback Controls Card
         item {
-            PlaybackControlsCard(
-                playbackState = ttsState.playbackState,
-                currentParagraph = ttsState.currentParagraphIndex,
-                totalParagraphs = ttsState.paragraphs.size,
-                speechRate = ttsState.speechRate,
-                pitch = ttsState.pitch,
-                onPlayPause = { viewModel.togglePlayPauseTts() },
-                onStop = { viewModel.stopTts() },
-                onPrevious = { viewModel.previousParagraph() },
-                onNext = { viewModel.nextParagraph() },
-                onExport = { viewModel.openExportDialog(inputText) }
-            )
-        }
-
-        // 4. Real-time Paragraph Flow Header
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.GraphicEq,
-                        contentDescription = null,
-                        tint = if (ttsState.playbackState == TtsPlaybackState.PLAYING) StatusPlaying else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Lectura Párrafo a Párrafo",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                if (ttsState.paragraphs.isNotEmpty()) {
-                    val currentIdx = if (ttsState.currentParagraphIndex >= 0) ttsState.currentParagraphIndex + 1 else 0
-                    Box(
-                        modifier = Modifier
-                            .background(
-                                MaterialTheme.colorScheme.primaryContainer,
-                                RoundedCornerShape(12.dp)
-                            )
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = "Párrafo $currentIdx / ${ttsState.paragraphs.size}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-                }
-            }
-        }
-
-        // 5. Paragraphs List Items
-        val paragraphs = if (ttsState.paragraphs.isNotEmpty()) {
-            ttsState.paragraphs
-        } else {
-            inputText.split("\n+").map { it.trim() }.filter { it.isNotEmpty() }
-        }
-
-        if (paragraphs.isEmpty()) {
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Escribe o pega texto arriba para ver el desglose por párrafos.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        } else {
-            itemsIndexed(paragraphs) { index, paragraph ->
-                val isCurrentlyPlaying = (ttsState.currentParagraphIndex == index && ttsState.playbackState != TtsPlaybackState.IDLE)
-                ParagraphItemCard(
-                    index = index,
-                    text = paragraph,
-                    isPlaying = isCurrentlyPlaying,
-                    isPaused = isCurrentlyPlaying && ttsState.playbackState == TtsPlaybackState.PAUSED,
-                    onClick = {
-                        viewModel.jumpToParagraph(index)
-                    }
-                )
-            }
-        }
-
-        item {
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(30.dp))
         }
     }
 }
@@ -466,126 +511,32 @@ private fun FloatingBubbleCard(
     }
 }
 
-@Composable
-private fun PlaybackControlsCard(
-    playbackState: TtsPlaybackState,
-    currentParagraph: Int,
-    totalParagraphs: Int,
-    speechRate: Float,
-    pitch: Float,
-    onPlayPause: () -> Unit,
-    onStop: () -> Unit,
-    onPrevious: () -> Unit,
-    onNext: () -> Unit,
-    onExport: () -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        )
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // Main Control Buttons
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Previous Paragraph
-                FilledTonalIconButton(
-                    onClick = onPrevious,
-                    enabled = currentParagraph > 0,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(imageVector = Icons.Default.SkipPrevious, contentDescription = "Párrafo Anterior")
-                }
-
-                // Play / Pause Button
-                Button(
-                    onClick = onPlayPause,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (playbackState == TtsPlaybackState.PLAYING) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
-                    ),
-                    modifier = Modifier
-                        .size(68.dp)
-                        .testTag("main_play_pause_button")
-                ) {
-                    Icon(
-                        imageVector = if (playbackState == TtsPlaybackState.PLAYING) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = "Reproducir / Pausa",
-                        modifier = Modifier.size(34.dp)
-                    )
-                }
-
-                // Stop Button
-                FilledTonalIconButton(
-                    onClick = onStop,
-                    enabled = playbackState != TtsPlaybackState.IDLE,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("main_stop_button")
-                ) {
-                    Icon(imageVector = Icons.Default.Stop, contentDescription = "Detener", tint = MaterialTheme.colorScheme.error)
-                }
-
-                // Next Paragraph
-                FilledTonalIconButton(
-                    onClick = onNext,
-                    enabled = totalParagraphs > 0 && currentParagraph < totalParagraphs - 1,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(imageVector = Icons.Default.SkipNext, contentDescription = "Párrafo Siguiente")
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Quick Info Chips
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AssistChip(
-                    onClick = {},
-                    label = { Text("Vel: ${String.format("%.2f", speechRate)}x") },
-                    leadingIcon = {
-                        Icon(imageVector = Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
-                    }
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                AssistChip(
-                    onClick = {},
-                    label = { Text("Tono: ${String.format("%.2f", pitch)}x") },
-                    leadingIcon = {
-                        Icon(imageVector = Icons.Default.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp))
-                    }
-                )
-            }
-        }
-    }
-}
-
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ParagraphItemCard(
     index: Int,
     text: String,
     isPlaying: Boolean,
+    isSelected: Boolean,
     isPaused: Boolean,
-    onClick: () -> Unit
+    currentSentenceText: String = "",
+    onClick: () -> Unit,
+    onDoubleClick: () -> Unit = {}
 ) {
     val borderColor by animateColorAsState(
-        targetValue = if (isPlaying) StatusPlaying else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+        targetValue = when {
+            isPlaying -> StatusPlaying
+            isSelected -> Color(0xFFFBC02D)
+            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        },
         label = "border_color"
     )
     val bgColor by animateColorAsState(
-        targetValue = if (isPlaying) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surface,
+        targetValue = when {
+            isPlaying -> MaterialTheme.colorScheme.primary
+            isSelected -> Color(0xFFFFEE58).copy(alpha = 0.35f) // Yellowish background on click
+            else -> MaterialTheme.colorScheme.surface
+        },
         label = "bg_color"
     )
 
@@ -593,8 +544,11 @@ private fun ParagraphItemCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .border(if (isPlaying) 2.dp else 1.dp, borderColor, RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .border(if (isPlaying || isSelected) 2.dp else 1.dp, borderColor, RoundedCornerShape(16.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onDoubleClick = onDoubleClick
+            )
             .testTag("paragraph_card_$index"),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = bgColor)
@@ -610,7 +564,11 @@ private fun ParagraphItemCard(
                 modifier = Modifier
                     .size(28.dp)
                     .background(
-                        if (isPlaying) StatusPlaying else MaterialTheme.colorScheme.surfaceVariant,
+                        when {
+                            isPlaying -> StatusPlaying
+                            isSelected -> Color(0xFFFBC02D)
+                            else -> MaterialTheme.colorScheme.surfaceVariant
+                        },
                         CircleShape
                     ),
                 contentAlignment = Alignment.Center
@@ -627,7 +585,7 @@ private fun ParagraphItemCard(
                         text = "${index + 1}",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (isSelected) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -635,13 +593,34 @@ private fun ParagraphItemCard(
             Spacer(modifier = Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (isPlaying) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                    lineHeight = 20.sp
-                )
+                if (isPlaying && currentSentenceText.isNotBlank() && text.contains(currentSentenceText)) {
+                    val sIdx = text.indexOf(currentSentenceText)
+                    val before = text.substring(0, sIdx)
+                    val sentence = text.substring(sIdx, sIdx + currentSentenceText.length)
+                    val after = text.substring(sIdx + currentSentenceText.length)
+                    val annotated = buildAnnotatedString {
+                        append(before)
+                        withStyle(SpanStyle(fontWeight = FontWeight.Black, color = Color.White, background = Color.White.copy(alpha = 0.25f))) {
+                            append(sentence)
+                        }
+                        append(after)
+                    }
+                    Text(
+                        text = annotated,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        lineHeight = 20.sp
+                    )
+                } else {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (isPlaying || isSelected) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isPlaying) Color.White else MaterialTheme.colorScheme.onSurface,
+                        lineHeight = 20.sp
+                    )
+                }
             }
         }
     }

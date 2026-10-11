@@ -5,9 +5,12 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 
-@Database(entities = [ExportedAudioEntity::class], version = 1, exportSchema = false)
+@Database(entities = [ExportedAudioEntity::class, SavedArticleEntity::class, PlaybackHistoryEntity::class, WebHistoryEntity::class], version = 4, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun exportedAudioDao(): ExportedAudioDao
+    abstract fun savedArticleDao(): SavedArticleDao
+    abstract fun playbackHistoryDao(): PlaybackHistoryDao
+    abstract fun webHistoryDao(): WebHistoryDao
 
     companion object {
         @Volatile

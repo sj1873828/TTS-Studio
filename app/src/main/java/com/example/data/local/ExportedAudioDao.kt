@@ -14,6 +14,9 @@ interface ExportedAudioDao {
     @Query("SELECT * FROM exported_audios ORDER BY createdAt DESC")
     fun getAllAudios(): Flow<List<ExportedAudioEntity>>
 
+    @Query("SELECT * FROM exported_audios ORDER BY createdAt DESC")
+    suspend fun getAllAudiosDirect(): List<ExportedAudioEntity>
+
     @Query("""
         SELECT * FROM exported_audios 
         WHERE (:query = '' OR title LIKE '%' || :query || '%' OR originalText LIKE '%' || :query || '%')
@@ -47,4 +50,7 @@ interface ExportedAudioDao {
 
     @Query("DELETE FROM exported_audios WHERE id IN (:ids)")
     suspend fun deleteMultiple(ids: List<Long>)
+
+    @Query("DELETE FROM exported_audios")
+    suspend fun deleteAllAudios()
 }

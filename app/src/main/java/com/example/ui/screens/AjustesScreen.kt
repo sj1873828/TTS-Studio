@@ -19,19 +19,25 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -80,7 +86,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun AjustesScreen(
     viewModel: MainViewModel,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onBack: (() -> Unit)? = null
 ) {
     val webDavConfig by viewModel.webDavConfig.collectAsStateWithLifecycle()
     val telegramConfig by viewModel.telegramConfig.collectAsStateWithLifecycle()
@@ -98,6 +105,7 @@ fun AjustesScreen(
     var username by remember(webDavConfig.username) { mutableStateOf(webDavConfig.username) }
     var password by remember(webDavConfig.password) { mutableStateOf(webDavConfig.password) }
     var autoSync by remember(webDavConfig.autoSyncOnExport) { mutableStateOf(webDavConfig.autoSyncOnExport) }
+    var syncOnOpen by remember(webDavConfig.syncOnAppOpen) { mutableStateOf(webDavConfig.syncOnAppOpen) }
     var isWebDavEnabled by remember(webDavConfig.isEnabled) { mutableStateOf(webDavConfig.isEnabled) }
     var showPassword by remember { mutableStateOf(false) }
 
@@ -120,6 +128,7 @@ fun AjustesScreen(
                     username = username,
                     password = password,
                     autoSyncOnExport = autoSync,
+                    syncOnAppOpen = syncOnOpen,
                     isEnabled = true
                 )
                 viewModel.updateWebDavConfig(updated)
@@ -140,18 +149,124 @@ fun AjustesScreen(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Default.Settings,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(24.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
+                if (onBack != null) {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = "Cerrar",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                }
                 Text(
                     text = "Ajustes e Integraciones",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
+            }
+        }
+
+        // ================= SECTION 0: TEMA DE LA APLICACIÓN =================
+        item {
+            val currentTheme by viewModel.appTheme.collectAsStateWithLifecycle()
+            var showThemePicker by remember { mutableStateOf(false) }
+
+            if (showThemePicker) {
+                AlertDialog(
+                    onDismissRequest = { showThemePicker = false },
+                    title = { Text("Seleccionar Tema") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            com.example.ui.theme.AppTheme.entries.forEach { theme ->
+                                val isSelected = currentTheme == theme
+                                ElevatedCard(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            viewModel.setAppTheme(theme)
+                                            showThemePicker = false
+                                        },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = CardDefaults.elevatedCardColors(
+                                        containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                    )
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Text(
+                                            text = theme.displayName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = theme.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showThemePicker = false }) {
+                            Text("Cerrar")
+                        }
+                    }
+                )
+            }
+
+            ElevatedCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showThemePicker = true },
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.elevatedCardColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Palette,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = "Tema",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = currentTheme.displayName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    TextButton(onClick = { showThemePicker = true }) {
+                        Text("Cambiar")
+                    }
+                }
             }
         }
 
@@ -445,6 +560,24 @@ fun AjustesScreen(
                         )
                     }
 
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Sync on open toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Sincronizar al abrir la aplicación",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Switch(
+                            checked = syncOnOpen,
+                            onCheckedChange = { syncOnOpen = it }
+                        )
+                    }
+
                     Spacer(modifier = Modifier.height(14.dp))
 
                     // Buttons: Test Connection & Save & Sync All
@@ -460,6 +593,7 @@ fun AjustesScreen(
                                     username = username,
                                     password = password,
                                     autoSyncOnExport = autoSync,
+                                    syncOnAppOpen = syncOnOpen,
                                     isEnabled = isWebDavEnabled
                                 )
                                 viewModel.updateWebDavConfig(current)
@@ -481,6 +615,7 @@ fun AjustesScreen(
                                     username = username,
                                     password = password,
                                     autoSyncOnExport = autoSync,
+                                    syncOnAppOpen = syncOnOpen,
                                     isEnabled = isWebDavEnabled
                                 )
                                 viewModel.updateWebDavConfig(updated)
@@ -505,6 +640,117 @@ fun AjustesScreen(
                         Icon(imageVector = Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(if (syncState.isSyncing) "Subiendo a WebDAV..." else "Sincronizar Todas las Grabaciones ($unsyncedCount pendientes)")
+                    }
+                }
+            }
+        }
+
+        // Configuration Backup & Export/Import
+        item {
+            var showAjustesImportDialog by remember { mutableStateOf(false) }
+            var importJsonText by remember { mutableStateOf("") }
+
+            if (showAjustesImportDialog) {
+                AlertDialog(
+                    onDismissRequest = { showAjustesImportDialog = false },
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(imageVector = Icons.Default.FileUpload, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Importar Configuración")
+                        }
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Pega el contenido JSON de la configuración para restaurar todas tus opciones y exclusiones:",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            OutlinedTextField(
+                                value = importJsonText,
+                                onValueChange = { importJsonText = it },
+                                placeholder = { Text("{\"version\": 1, ...}") },
+                                modifier = Modifier.fillMaxWidth().height(150.dp),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                if (importJsonText.isNotBlank()) {
+                                    viewModel.importConfiguration(importJsonText.trim())
+                                    showAjustesImportDialog = false
+                                    importJsonText = ""
+                                }
+                            }
+                        ) {
+                            Text("Restaurar")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showAjustesImportDialog = false }) {
+                            Text("Cancelar")
+                        }
+                    }
+                )
+            }
+
+            ElevatedCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.elevatedCardColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                )
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Backup,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "Copia de Seguridad y Configuración",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Exporta o importa todas tus opciones de configuración, exclusiones de voz, WebDAV y Telegram en formato JSON.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { viewModel.shareConfiguration() },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(imageVector = Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Exportar Config")
+                        }
+
+                        OutlinedButton(
+                            onClick = { showAjustesImportDialog = true },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(imageVector = Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Importar Config")
+                        }
                     }
                 }
             }

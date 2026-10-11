@@ -45,6 +45,11 @@ data class TtsState(
     val playbackState: TtsPlaybackState = TtsPlaybackState.IDLE,
     val paragraphs: List<String> = emptyList(),
     val currentParagraphIndex: Int = -1,
+    val sentences: List<String> = emptyList(),
+    val currentSentenceIndex: Int = -1,
+    val currentSentenceText: String = "",
+    val currentWordStart: Int = -1,
+    val currentWordEnd: Int = -1,
     val fullText: String = "",
     val speechRate: Float = 1.0f,
     val pitch: Float = 1.0f,
@@ -60,6 +65,15 @@ data class TtsState(
     val errorMessage: String? = null
 )
 
+data class AudioExportState(
+    val isExporting: Boolean = false,
+    val progress: Float = 0f,
+    val currentChunk: Int = 0,
+    val totalChunks: Int = 0,
+    val title: String = "",
+    val statusMessage: String = ""
+)
+
 class TtsManager private constructor(private val context: Context) {
     private val tag = "TtsManager"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -69,8 +83,15 @@ class TtsManager private constructor(private val context: Context) {
     private val _state = MutableStateFlow(TtsState())
     val state: StateFlow<TtsState> = _state.asStateFlow()
 
-    private var currentPlayingIndex = 0
-    private var queuedParagraphs: List<String> = emptyList()
+    private val _exportState = MutableStateFlow(AudioExportState())
+    val exportState: StateFlow<AudioExportState> = _exportState.asStateFlow()
+
+    private var queuedSentences: List<String> = emptyList()
+    private var sentenceToParagraphMap: List<Int> = emptyList()
+    private var currentSentenceIndex = 0
+    private var pausedSentenceIndex = 0
+    private var isSingleParagraphMode = false
+    var onPlaybackCompleted: (() -> Unit)? = null
 
     init {
         val savedPrefs = appSettings.ttsPreferences.value
@@ -244,12 +265,31 @@ class TtsManager private constructor(private val context: Context) {
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
                 scope.launch {
-                    if (utteranceId?.startsWith("para_") == true) {
-                        val index = utteranceId.removePrefix("para_").toIntOrNull() ?: 0
-                        currentPlayingIndex = index
+                    if (utteranceId?.startsWith("sent_") == true) {
+                        val index = utteranceId.removePrefix("sent_").toIntOrNull() ?: 0
+                        currentSentenceIndex = index
+                        pausedSentenceIndex = index
+                        val pIndex = sentenceToParagraphMap.getOrElse(index) { 0 }
+                        val currentText = queuedSentences.getOrNull(index) ?: ""
                         _state.value = _state.value.copy(
                             playbackState = TtsPlaybackState.PLAYING,
-                            currentParagraphIndex = index
+                            currentSentenceIndex = index,
+                            currentParagraphIndex = pIndex,
+                            currentSentenceText = currentText,
+                            currentWordStart = -1,
+                            currentWordEnd = -1
+                        )
+                    }
+                }
+            }
+
+            override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                super.onRangeStart(utteranceId, start, end, frame)
+                scope.launch {
+                    if (utteranceId?.startsWith("sent_") == true) {
+                        _state.value = _state.value.copy(
+                            currentWordStart = start,
+                            currentWordEnd = end
                         )
                     }
                 }
@@ -257,17 +297,40 @@ class TtsManager private constructor(private val context: Context) {
 
             override fun onDone(utteranceId: String?) {
                 scope.launch {
-                    if (utteranceId?.startsWith("para_") == true) {
-                        val index = utteranceId.removePrefix("para_").toIntOrNull() ?: 0
-                        val nextIndex = index + 1
-                        if (nextIndex < queuedParagraphs.size && _state.value.playbackState == TtsPlaybackState.PLAYING) {
-                            currentPlayingIndex = nextIndex
-                            speakParagraph(nextIndex)
-                        } else if (nextIndex >= queuedParagraphs.size) {
+                    if (utteranceId?.startsWith("sent_") == true) {
+                        val index = utteranceId.removePrefix("sent_").toIntOrNull() ?: 0
+                        if (isSingleParagraphMode) {
+                            val currentPara = sentenceToParagraphMap.getOrElse(index) { -1 }
+                            val nextIndex = index + 1
+                            val nextPara = sentenceToParagraphMap.getOrElse(nextIndex) { -1 }
+                            if (nextIndex < queuedSentences.size && nextPara == currentPara && _state.value.playbackState == TtsPlaybackState.PLAYING) {
+                                currentSentenceIndex = nextIndex
+                                pausedSentenceIndex = nextIndex
+                                speakSentence(nextIndex)
+                                return@launch
+                            }
+                            isSingleParagraphMode = false
                             _state.value = _state.value.copy(
                                 playbackState = TtsPlaybackState.IDLE,
-                                currentParagraphIndex = queuedParagraphs.size - 1
+                                currentWordStart = -1,
+                                currentWordEnd = -1
                             )
+                            return@launch
+                        }
+
+                        val nextIndex = index + 1
+                        if (nextIndex < queuedSentences.size && _state.value.playbackState == TtsPlaybackState.PLAYING) {
+                            currentSentenceIndex = nextIndex
+                            pausedSentenceIndex = nextIndex
+                            speakSentence(nextIndex)
+                        } else if (nextIndex >= queuedSentences.size) {
+                            _state.value = _state.value.copy(
+                                playbackState = TtsPlaybackState.IDLE,
+                                currentSentenceIndex = queuedSentences.size - 1,
+                                currentWordStart = -1,
+                                currentWordEnd = -1
+                            )
+                            onPlaybackCompleted?.invoke()
                         }
                     }
                 }
@@ -333,9 +396,41 @@ class TtsManager private constructor(private val context: Context) {
     }
 
     fun switchEngine(enginePackage: String) {
-        if (enginePackage != _state.value.currentEngine) {
-            initTtsEngine(enginePackage)
+        val cleanPkg = if (enginePackage == "system_default" || enginePackage.isBlank()) "" else enginePackage
+        if (cleanPkg != _state.value.currentEngine) {
+            initTtsEngine(cleanPkg.ifBlank { null })
         }
+    }
+
+    private fun extractParagraphsAndSentences(text: String): Pair<List<String>, List<Pair<String, Int>>> {
+        val clean = text.trim()
+        if (clean.isBlank()) return Pair(emptyList(), emptyList())
+
+        val rawParagraphs = clean.split(Regex("(\r?\n)+"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+        val paragraphs = if (rawParagraphs.isEmpty()) listOf(clean) else rawParagraphs
+        val sentenceList = mutableListOf<Pair<String, Int>>()
+
+        val sentenceSplitRegex = Regex("(?<=[.!?…;:])\\s+|(?<=\\n)")
+
+        for ((pIndex, para) in paragraphs.withIndex()) {
+            val rawSentences = para.split(sentenceSplitRegex).map { it.trim() }.filter { it.isNotEmpty() }
+            if (rawSentences.isEmpty()) {
+                sentenceList.add(Pair(para, pIndex))
+            } else {
+                for (sent in rawSentences) {
+                    sentenceList.add(Pair(sent, pIndex))
+                }
+            }
+        }
+
+        if (sentenceList.isEmpty()) {
+            sentenceList.add(Pair(clean, 0))
+        }
+
+        return Pair(paragraphs, sentenceList)
     }
 
     /**
@@ -352,7 +447,6 @@ class TtsManager private constructor(private val context: Context) {
         val minLimit = maxOf(200, minChars)
         val maxLimit = maxOf(minLimit + 100, maxChars)
 
-        // Split by natural paragraph breaks first
         val rawParagraphs = clean.split(Regex("(\r?\n){2,}"))
             .flatMap { p -> if (p.contains("\n")) p.split("\n") else listOf(p) }
             .map { it.trim() }
@@ -377,7 +471,6 @@ class TtsManager private constructor(private val context: Context) {
                     }
                 }
             } else {
-                // Paragraph exceeds maxLimit: split by sentence punctuation
                 if (currentBuilder.isNotEmpty()) {
                     resultChunks.add(currentBuilder.toString())
                     currentBuilder.clear()
@@ -402,7 +495,6 @@ class TtsManager private constructor(private val context: Context) {
                             }
                         }
                     } else {
-                        // Very long sentence: split by words
                         if (sentenceBuilder.isNotEmpty()) {
                             resultChunks.add(sentenceBuilder.toString())
                             sentenceBuilder.clear()
@@ -438,118 +530,305 @@ class TtsManager private constructor(private val context: Context) {
     fun playText(text: String, startIndex: Int = 0) {
         if (text.isBlank()) return
 
-        val chunks = splitTextIntoChunks(text)
-        queuedParagraphs = chunks
-        currentPlayingIndex = startIndex.coerceIn(0, (chunks.size - 1).coerceAtLeast(0))
+        isSingleParagraphMode = false
+        val (paras, sentencePairs) = extractParagraphsAndSentences(text)
+        val sList = sentencePairs.map { it.first }
+        val map = sentencePairs.map { it.second }
+
+        queuedSentences = sList
+        sentenceToParagraphMap = map
+
+        val targetSentenceIdx = if (startIndex > 0) {
+            val found = sentenceToParagraphMap.indexOfFirst { it >= startIndex }
+            if (found != -1) found else 0
+        } else 0
+
+        currentSentenceIndex = targetSentenceIdx.coerceIn(0, (sList.size - 1).coerceAtLeast(0))
+        pausedSentenceIndex = currentSentenceIndex
 
         _state.value = _state.value.copy(
-            paragraphs = chunks,
+            paragraphs = paras,
+            sentences = sList,
             fullText = text,
-            currentParagraphIndex = currentPlayingIndex,
+            currentParagraphIndex = sentenceToParagraphMap.getOrElse(currentSentenceIndex) { 0 },
+            currentSentenceIndex = currentSentenceIndex,
+            currentSentenceText = sList.getOrNull(currentSentenceIndex) ?: "",
+            currentWordStart = -1,
+            currentWordEnd = -1,
             playbackState = TtsPlaybackState.PLAYING,
             errorMessage = null
         )
 
-        speakParagraph(currentPlayingIndex)
+        speakSentence(currentSentenceIndex)
+    }
+
+    /**
+     * Plays exclusively the provided single paragraph and stops automatically upon completion.
+     */
+    fun playSingleParagraphOnly(text: String) {
+        if (text.isBlank()) return
+        scope.launch(Dispatchers.Main) {
+            try {
+                if (tts == null || !_state.value.isInitialized) {
+                    initTtsEngine(_state.value.currentEngine.ifBlank { null })
+                    var attempts = 0
+                    while (attempts < 10 && (tts == null || !_state.value.isInitialized)) {
+                        kotlinx.coroutines.delay(100)
+                        attempts++
+                    }
+                }
+                tts?.stop()
+                isSingleParagraphMode = true
+                val clean = text.trim()
+                val (paras, sentencePairs) = extractParagraphsAndSentences(clean)
+                val sList = sentencePairs.map { it.first }
+                val map = sentencePairs.map { it.second }
+
+                queuedSentences = sList
+                sentenceToParagraphMap = map
+                currentSentenceIndex = 0
+                pausedSentenceIndex = 0
+
+                _state.value = _state.value.copy(
+                    paragraphs = paras,
+                    sentences = sList,
+                    fullText = clean,
+                    currentParagraphIndex = 0,
+                    currentSentenceIndex = 0,
+                    currentSentenceText = sList.firstOrNull() ?: "",
+                    currentWordStart = -1,
+                    currentWordEnd = -1,
+                    playbackState = TtsPlaybackState.PLAYING,
+                    errorMessage = null
+                )
+
+                speakSentence(0)
+            } catch (e: Exception) {
+                Log.e(tag, "Error playing single paragraph", e)
+            }
+        }
+    }
+
+    /**
+     * Plays exclusively the paragraph at [targetIndex] within [allParagraphs], preserving the full list
+     * and highlighting only that paragraph without continuing automatically to subsequent paragraphs.
+     */
+    fun playSingleParagraphAtIndex(allParagraphs: List<String>, targetIndex: Int) {
+        if (allParagraphs.isEmpty() || targetIndex !in allParagraphs.indices) return
+        val targetText = allParagraphs[targetIndex].trim()
+        if (targetText.isBlank()) return
+
+        scope.launch(Dispatchers.Main) {
+            try {
+                if (tts == null || !_state.value.isInitialized) {
+                    initTtsEngine(_state.value.currentEngine.ifBlank { null })
+                    var attempts = 0
+                    while (attempts < 10 && (tts == null || !_state.value.isInitialized)) {
+                        kotlinx.coroutines.delay(100)
+                        attempts++
+                    }
+                }
+                tts?.stop()
+                isSingleParagraphMode = true
+
+                val combinedText = allParagraphs.joinToString("\n\n")
+                val (paras, sentencePairs) = extractParagraphsAndSentences(combinedText)
+                val sList = sentencePairs.map { it.first }
+                val map = sentencePairs.map { it.second }
+
+                queuedSentences = sList
+                sentenceToParagraphMap = map
+
+                val targetSentenceIdx = sentenceToParagraphMap.indexOfFirst { it == targetIndex }.takeIf { it != -1 } ?: 0
+                currentSentenceIndex = targetSentenceIdx
+                pausedSentenceIndex = targetSentenceIdx
+
+                _state.value = _state.value.copy(
+                    paragraphs = paras,
+                    sentences = sList,
+                    fullText = targetText,
+                    currentParagraphIndex = targetIndex,
+                    currentSentenceIndex = currentSentenceIndex,
+                    currentSentenceText = sList.getOrNull(currentSentenceIndex) ?: "",
+                    currentWordStart = -1,
+                    currentWordEnd = -1,
+                    playbackState = TtsPlaybackState.PLAYING,
+                    errorMessage = null
+                )
+
+                speakSentence(targetSentenceIdx)
+            } catch (e: Exception) {
+                Log.e(tag, "Error playing single paragraph at index $targetIndex", e)
+            }
+        }
     }
 
     fun loadText(text: String) {
         if (text.isBlank()) return
         tts?.stop()
-        val chunks = splitTextIntoChunks(text)
-        queuedParagraphs = chunks
-        currentPlayingIndex = 0
+        val (paras, sentencePairs) = extractParagraphsAndSentences(text)
+        val sList = sentencePairs.map { it.first }
+        val map = sentencePairs.map { it.second }
+
+        queuedSentences = sList
+        sentenceToParagraphMap = map
+        currentSentenceIndex = 0
+        pausedSentenceIndex = 0
+
         _state.value = _state.value.copy(
-            paragraphs = chunks,
+            paragraphs = paras,
+            sentences = sList,
             fullText = text,
             currentParagraphIndex = 0,
+            currentSentenceIndex = 0,
+            currentSentenceText = sList.firstOrNull() ?: "",
             playbackState = TtsPlaybackState.IDLE,
             errorMessage = null
         )
     }
 
-    private fun speakParagraph(index: Int) {
-        if (index !in queuedParagraphs.indices) {
+    fun cleanExcludedPatterns(text: String): String {
+        val patterns = appSettings.excludedTtsPatterns.value
+        var cleaned = text
+        for (pat in patterns) {
+            if (pat.isNotBlank()) {
+                cleaned = cleaned.replace(pat, " ")
+            }
+        }
+        return cleaned.replace(Regex(" +"), " ").trim()
+    }
+
+    private fun speakSentence(index: Int) {
+        if (index !in queuedSentences.indices) {
             _state.value = _state.value.copy(playbackState = TtsPlaybackState.IDLE)
             return
         }
 
-        val textToSpeak = queuedParagraphs[index]
-        val params = Bundle().apply {
-            putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "para_$index")
+        val rawText = queuedSentences[index]
+        val textToSpeak = cleanExcludedPatterns(rawText)
+        val pIndex = sentenceToParagraphMap.getOrElse(index) { 0 }
+        _state.value = _state.value.copy(
+            currentSentenceIndex = index,
+            currentParagraphIndex = pIndex,
+            currentSentenceText = rawText,
+            playbackState = TtsPlaybackState.PLAYING
+        )
+
+        if (textToSpeak.isBlank()) {
+            nextSentence()
+            return
         }
 
-        tts?.speak(textToSpeak, TextToSpeech.QUEUE_FLUSH, params, "para_$index")
+        val params = Bundle().apply {
+            putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "sent_$index")
+        }
+
+        tts?.speak(textToSpeak, TextToSpeech.QUEUE_FLUSH, params, "sent_$index")
     }
 
     fun pause() {
         if (_state.value.playbackState == TtsPlaybackState.PLAYING) {
+            pausedSentenceIndex = currentSentenceIndex
             tts?.stop()
             _state.value = _state.value.copy(playbackState = TtsPlaybackState.PAUSED)
         }
     }
 
     fun resume() {
-        if (queuedParagraphs.isNotEmpty()) {
+        if (queuedSentences.isNotEmpty()) {
             _state.value = _state.value.copy(playbackState = TtsPlaybackState.PLAYING)
-            speakParagraph(currentPlayingIndex.coerceIn(0, (queuedParagraphs.size - 1).coerceAtLeast(0)))
+            val targetIndex = pausedSentenceIndex.coerceIn(0, (queuedSentences.size - 1).coerceAtLeast(0))
+            currentSentenceIndex = targetIndex
+            speakSentence(targetIndex)
         } else if (_state.value.fullText.isNotBlank()) {
             playText(_state.value.fullText, startIndex = 0)
         }
     }
 
     fun stop() {
+        isSingleParagraphMode = false
         tts?.stop()
         _state.value = _state.value.copy(
-            playbackState = TtsPlaybackState.IDLE
+            playbackState = TtsPlaybackState.IDLE,
+            currentWordStart = -1,
+            currentWordEnd = -1
         )
     }
 
+    fun nextSentence(): Boolean {
+        if (queuedSentences.isNotEmpty() && currentSentenceIndex + 1 < queuedSentences.size) {
+            currentSentenceIndex++
+            pausedSentenceIndex = currentSentenceIndex
+            speakSentence(currentSentenceIndex)
+            return true
+        }
+        return false
+    }
+
+    fun previousSentence(): Boolean {
+        if (queuedSentences.isNotEmpty() && currentSentenceIndex - 1 >= 0) {
+            currentSentenceIndex--
+            pausedSentenceIndex = currentSentenceIndex
+            speakSentence(currentSentenceIndex)
+            return true
+        }
+        return false
+    }
+
     fun nextParagraph() {
-        if (queuedParagraphs.isNotEmpty() && currentPlayingIndex + 1 < queuedParagraphs.size) {
-            currentPlayingIndex++
-            _state.value = _state.value.copy(
-                currentParagraphIndex = currentPlayingIndex,
-                playbackState = TtsPlaybackState.PLAYING
-            )
-            speakParagraph(currentPlayingIndex)
+        if (queuedSentences.isNotEmpty()) {
+            val currentPara = sentenceToParagraphMap.getOrElse(currentSentenceIndex) { 0 }
+            val nextSentenceIdx = sentenceToParagraphMap.indexOfFirst { it > currentPara }
+            if (nextSentenceIdx != -1) {
+                currentSentenceIndex = nextSentenceIdx
+                pausedSentenceIndex = nextSentenceIdx
+                speakSentence(currentSentenceIndex)
+            }
         }
     }
 
     fun previousParagraph() {
-        if (queuedParagraphs.isNotEmpty() && currentPlayingIndex - 1 >= 0) {
-            currentPlayingIndex--
-            _state.value = _state.value.copy(
-                currentParagraphIndex = currentPlayingIndex,
-                playbackState = TtsPlaybackState.PLAYING
-            )
-            speakParagraph(currentPlayingIndex)
+        if (queuedSentences.isNotEmpty()) {
+            val currentPara = sentenceToParagraphMap.getOrElse(currentSentenceIndex) { 0 }
+            if (currentPara > 0) {
+                val targetPara = currentPara - 1
+                val prevSentenceIdx = sentenceToParagraphMap.indexOfFirst { it == targetPara }
+                if (prevSentenceIdx != -1) {
+                    currentSentenceIndex = prevSentenceIdx
+                    pausedSentenceIndex = prevSentenceIdx
+                    speakSentence(currentSentenceIndex)
+                }
+            } else {
+                currentSentenceIndex = 0
+                pausedSentenceIndex = 0
+                speakSentence(0)
+            }
         }
     }
 
     fun jumpToParagraph(index: Int) {
-        if (queuedParagraphs.isNotEmpty() && index in queuedParagraphs.indices) {
-            currentPlayingIndex = index
-            _state.value = _state.value.copy(
-                currentParagraphIndex = currentPlayingIndex,
-                playbackState = TtsPlaybackState.PLAYING
-            )
-            speakParagraph(currentPlayingIndex)
+        if (queuedSentences.isNotEmpty()) {
+            val targetSentenceIdx = sentenceToParagraphMap.indexOfFirst { it >= index }
+            if (targetSentenceIdx != -1) {
+                currentSentenceIndex = targetSentenceIdx
+                pausedSentenceIndex = targetSentenceIdx
+                speakSentence(currentSentenceIndex)
+            }
         }
     }
 
     /**
      * Synthesizes given text directly to an audio file on disk in MP3, WAV, M4A, OGG, or OPUS format.
+     * Divides long texts into blocks to ensure smooth synthesis and prevent Android TTS engine hangs.
      */
-    suspend fun exportToFile(
+     suspend fun exportToFile(
         text: String,
         title: String,
         format: String, // MP3, WAV, M4A, OGG, OPUS
         targetDirectory: File? = null
-    ): Result<File> = suspendCancellableCoroutine { continuation ->
+    ): Result<File> = kotlinx.coroutines.withContext(Dispatchers.IO) {
         if (text.isBlank()) {
-            continuation.resume(Result.failure(IllegalArgumentException("El texto está vacío")))
-            return@suspendCancellableCoroutine
+            return@withContext Result.failure(IllegalArgumentException("El texto está vacío"))
         }
 
         val exportDir = targetDirectory ?: File(context.filesDir, "audio_exports")
@@ -560,63 +839,136 @@ class TtsManager private constructor(private val context: Context) {
         val baseName = if (title.isNotBlank()) title else text
         val safeTitle = sanitizeFilename(baseName)
         val ext = format.lowercase()
-        val tempRawFile = File(context.cacheDir, "temp_${System.currentTimeMillis()}.raw")
-
-        var finalFile = File(exportDir, "$safeTitle.$ext")
-        if (finalFile.exists()) {
-            finalFile = File(exportDir, "${safeTitle}_${System.currentTimeMillis()}.$ext")
+        val finalFile = File(exportDir, "$safeTitle.$ext").let { f ->
+            if (f.exists()) File(exportDir, "${safeTitle}_${System.currentTimeMillis()}.$ext") else f
         }
 
-        val utteranceId = "export_${System.currentTimeMillis()}"
-        val params = Bundle().apply {
-            putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
+        val cleanContent = cleanExcludedPatterns(text)
+        val chunks = splitTextIntoChunks(cleanContent, minChars = 600, maxChars = 1200)
+        if (chunks.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("No se pudo segmentar el texto"))
         }
 
-        val listener = object : UtteranceProgressListener() {
-            override fun onStart(id: String?) {}
+        val tempMergedPcm = File(context.cacheDir, "merged_${System.currentTimeMillis()}.raw")
+        val chunkFiles = mutableListOf<File>()
 
-            override fun onDone(id: String?) {
-                if (id == utteranceId) {
-                    try {
-                        AudioExportHelper.exportToFormat(tempRawFile, finalFile, format)
-                        tempRawFile.delete()
-                        continuation.resume(Result.success(finalFile))
-                    } catch (e: Exception) {
-                        Log.e(tag, "Error finalizing export file", e)
-                        continuation.resume(Result.failure(e))
+        _exportState.value = AudioExportState(
+            isExporting = true,
+            progress = 0.05f,
+            currentChunk = 0,
+            totalChunks = chunks.size,
+            title = safeTitle,
+            statusMessage = "Iniciando síntesis ($format)..."
+        )
+        AudioExportNotificationHelper.showProgress(context, safeTitle, 5, 0, chunks.size)
+
+        try {
+            for ((index, chunk) in chunks.withIndex()) {
+                val tempChunkFile = File(context.cacheDir, "chunk_${System.currentTimeMillis()}_$index.raw")
+                val chunkProgress = (index.toFloat() / chunks.size).coerceAtLeast(0.05f)
+                _exportState.value = AudioExportState(
+                    isExporting = true,
+                    progress = chunkProgress,
+                    currentChunk = index + 1,
+                    totalChunks = chunks.size,
+                    title = safeTitle,
+                    statusMessage = "Sintetizando bloque ${index + 1} de ${chunks.size}..."
+                )
+                AudioExportNotificationHelper.showProgress(context, safeTitle, (chunkProgress * 100).toInt(), index + 1, chunks.size)
+
+                val chunkResult = synthesizeSingleChunk(chunk, tempChunkFile)
+                if (chunkResult.isFailure) {
+                    tempChunkFile.delete()
+                    throw chunkResult.exceptionOrNull() ?: RuntimeException("Error en síntesis del bloque $index")
+                }
+                chunkFiles.add(tempChunkFile)
+            }
+
+            _exportState.value = AudioExportState(
+                isExporting = true,
+                progress = 0.90f,
+                currentChunk = chunks.size,
+                totalChunks = chunks.size,
+                title = safeTitle,
+                statusMessage = "Codificando a $format..."
+            )
+            AudioExportNotificationHelper.showProgress(context, safeTitle, 90, chunks.size, chunks.size)
+
+            // Merge all raw PCM chunks
+            java.io.FileOutputStream(tempMergedPcm).use { outStream ->
+                for (chunkFile in chunkFiles) {
+                    if (chunkFile.exists() && chunkFile.length() > 0) {
+                        java.io.FileInputStream(chunkFile).use { inStream ->
+                            inStream.copyTo(outStream)
+                        }
                     }
                 }
             }
 
-            @Deprecated("Deprecated in Java")
-            override fun onError(id: String?) {
-                if (id == utteranceId) {
-                    tempRawFile.delete()
-                    continuation.resume(Result.failure(RuntimeException("Error en la síntesis TTS a archivo")))
-                }
-            }
-
-            override fun onError(id: String?, errorCode: Int) {
-                if (id == utteranceId) {
-                    tempRawFile.delete()
-                    continuation.resume(Result.failure(RuntimeException("Error en síntesis TTS (Código: $errorCode)")))
-                }
-            }
-        }
-
-        tts?.setOnUtteranceProgressListener(listener)
-        val result = tts?.synthesizeToFile(text, params, tempRawFile, utteranceId)
-
-        if (result != TextToSpeech.SUCCESS) {
+            AudioExportHelper.exportToFormat(tempMergedPcm, finalFile, format)
+            _exportState.value = AudioExportState(
+                isExporting = false,
+                progress = 1f,
+                currentChunk = chunks.size,
+                totalChunks = chunks.size,
+                title = safeTitle,
+                statusMessage = "Completado"
+            )
+            AudioExportNotificationHelper.showCompleted(context, safeTitle, finalFile)
+            Result.success(finalFile)
+        } catch (e: Exception) {
+            Log.e(tag, "Error during chunked audio export", e)
+            _exportState.value = AudioExportState(
+                isExporting = false,
+                progress = 0f,
+                statusMessage = "Error: ${e.localizedMessage}"
+            )
+            AudioExportNotificationHelper.showError(context, safeTitle, e.localizedMessage ?: "Error en exportación")
+            Result.failure(e)
+        } finally {
+            tempMergedPcm.delete()
+            chunkFiles.forEach { it.delete() }
             setupUtteranceListener()
-            continuation.resume(Result.failure(RuntimeException("No se pudo iniciar la síntesis ($result)")))
-        }
-
-        continuation.invokeOnCancellation {
-            setupUtteranceListener()
-            tempRawFile.delete()
         }
     }
+
+    private suspend fun synthesizeSingleChunk(chunkText: String, outputFile: File): Result<Unit> =
+        suspendCancellableCoroutine { continuation ->
+            val utteranceId = "chunk_${System.currentTimeMillis()}_${(0..9999).random()}"
+            val params = Bundle().apply {
+                putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
+            }
+
+            val listener = object : UtteranceProgressListener() {
+                override fun onStart(id: String?) {}
+                override fun onDone(id: String?) {
+                    if (id == utteranceId) {
+                        continuation.resume(Result.success(Unit))
+                    }
+                }
+                @Deprecated("Deprecated in Java")
+                override fun onError(id: String?) {
+                    if (id == utteranceId) {
+                        continuation.resume(Result.failure(RuntimeException("Error al sintetizar fragmento")))
+                    }
+                }
+                override fun onError(id: String?, errorCode: Int) {
+                    if (id == utteranceId) {
+                        continuation.resume(Result.failure(RuntimeException("Error síntesis fragmento ($errorCode)")))
+                    }
+                }
+            }
+
+            tts?.setOnUtteranceProgressListener(listener)
+            val res = tts?.synthesizeToFile(chunkText, params, outputFile, utteranceId)
+            if (res != TextToSpeech.SUCCESS) {
+                continuation.resume(Result.failure(RuntimeException("synthesizeToFile falló ($res)")))
+            }
+
+            continuation.invokeOnCancellation {
+                outputFile.delete()
+            }
+        }
 
     private fun sanitizeFilename(input: String): String {
         val firstLine = input.trim().lines().firstOrNull { it.isNotBlank() } ?: "Grabacion_TTS"
