@@ -36,4 +36,10 @@ interface SavedArticleDao {
 
     @Query("DELETE FROM saved_articles")
     suspend fun deleteAllArticles()
+
+    @Query("UPDATE saved_articles SET aiSummary = :summary, aiSummaryTimestamp = :timestamp WHERE id = :id")
+    suspend fun updateAiSummary(id: Long, summary: String?, timestamp: Long = System.currentTimeMillis())
+
+    @Query("UPDATE saved_articles SET aiSummary = NULL, aiSummaryTimestamp = 0 WHERE id = :id")
+    suspend fun clearAiSummary(id: Long)
 }

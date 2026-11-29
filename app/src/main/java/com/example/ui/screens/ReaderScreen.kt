@@ -103,14 +103,7 @@ fun ReaderScreen(
     var lastClickTime by remember { mutableStateOf(0L) }
     var lastClickedIndex by remember { mutableStateOf(-1) }
 
-    // Auto-scroll to currently playing paragraph
-    LaunchedEffect(ttsState.currentParagraphIndex) {
-        if (ttsState.currentParagraphIndex in ttsState.paragraphs.indices) {
-            try {
-                paragraphListState.animateScrollToItem(ttsState.currentParagraphIndex)
-            } catch (ignored: Exception) {}
-        }
-    }
+
 
     // Overlay Permission Dialog
     if (showPermissionDialog) {

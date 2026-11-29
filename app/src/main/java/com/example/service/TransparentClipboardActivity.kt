@@ -35,6 +35,7 @@ class TransparentClipboardActivity : Activity() {
     companion object {
         const val ACTION_PASTE_AND_PLAY = "com.example.action.PASTE_AND_PLAY"
         const val ACTION_PASTE_AND_RECORD = "com.example.action.PASTE_AND_RECORD"
+        const val ACTION_SAVE_TO_ARTICLES = "com.example.action.SAVE_TO_ARTICLES"
         private const val TAG = "TransparentClipboard"
     }
 
@@ -120,7 +121,11 @@ class TransparentClipboardActivity : Activity() {
         val action = intent?.action ?: ACTION_PASTE_AND_PLAY
         val ttsManager = TtsManager.getInstance(applicationContext)
 
-        if (action == ACTION_PASTE_AND_RECORD) {
+        if (action == ACTION_SAVE_TO_ARTICLES) {
+            ClipboardArticleSaver.saveClipboardTextAsArticle(applicationContext, text) {
+                finishAndClose()
+            }
+        } else if (action == ACTION_PASTE_AND_RECORD) {
             recordTextToAudio(text)
         } else {
             ttsManager.playText(text, startIndex = 0)

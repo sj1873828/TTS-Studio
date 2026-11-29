@@ -14,7 +14,8 @@ data class ExtractedArticle(
     val siteName: String,
     val url: String,
     val cleanText: String,
-    val paragraphs: List<String> = emptyList()
+    val paragraphs: List<String> = emptyList(),
+    val imageUrl: String = ""
 )
 
 object ArticleExtractor {
@@ -111,7 +112,27 @@ object ArticleExtractor {
 
         val targetHtml = articleMatch?.groupValues?.get(1) ?: cleanHtml
 
-        // 5. Extract Paragraphs & Headings
+        // 5. Extract Article Main Image
+        val ogImageMatch = Regex("""<meta\s+property=["']og:image["']\s+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(rawHtml)
+            ?: Regex("""<meta\s+content=["']([^"']+)["']\s+property=["']og:image["']""", RegexOption.IGNORE_CASE).find(rawHtml)
+            ?: Regex("""<meta\s+name=["']twitter:image["']\s+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(rawHtml)
+            ?: Regex("""<meta\s+content=["']([^"']+)["']\s+name=["']twitter:image["']""", RegexOption.IGNORE_CASE).find(rawHtml)
+            ?: Regex("""<meta\s+property=["']twitter:image:src["']\s+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(rawHtml)
+            ?: Regex("""<link\s+rel=["']image_src["']\s+href=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(rawHtml)
+
+        var rawImageUrl = ogImageMatch?.groupValues?.get(1)?.trim() ?: ""
+
+        if (rawImageUrl.isBlank()) {
+            val imgMatch = Regex("""<img\b[^>]*\bsrc=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(targetHtml)
+                ?: Regex("""<img\b[^>]*\bsrc=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(cleanHtml)
+            rawImageUrl = imgMatch?.groupValues?.get(1)?.trim() ?: ""
+        }
+
+        val finalImageUrl = if (rawImageUrl.isNotBlank()) {
+            resolveUrl(rawImageUrl, pageUrl)
+        } else ""
+
+        // 6. Extract Paragraphs & Headings
         val paragraphRegex = Regex("""<(?:p|h[1-6]|li|blockquote)[^>]*>(.*?)</(?:p|h[1-6]|li|blockquote)>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         val paragraphs = mutableListOf<String>()
 
@@ -137,8 +158,54 @@ object ArticleExtractor {
             siteName = siteName,
             url = pageUrl,
             cleanText = fullText.ifBlank { cleanTitle },
-            paragraphs = if (paragraphs.isNotEmpty()) paragraphs else listOf(cleanTitle)
+            paragraphs = if (paragraphs.isNotEmpty()) paragraphs else listOf(cleanTitle),
+            imageUrl = finalImageUrl
         )
+    }
+
+    fun resolveUrl(candidate: String, baseUrl: String): String {
+        val trimmed = candidate.trim()
+        if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
+            return trimmed
+        }
+        if (trimmed.startsWith("//")) {
+            return "https:$trimmed"
+        }
+        return try {
+            val baseUri = Uri.parse(baseUrl)
+            val scheme = baseUri.scheme ?: "https"
+            val host = baseUri.host ?: ""
+            if (trimmed.startsWith("/")) {
+                "$scheme://$host$trimmed"
+            } else {
+                val basePath = baseUri.path?.substringBeforeLast('/', "") ?: ""
+                "$scheme://$host$basePath/$trimmed"
+            }
+        } catch (_: Exception) {
+            trimmed
+        }
+    }
+
+    suspend fun extractOgImageFromUrl(url: String): String? = withContext(Dispatchers.IO) {
+        try {
+            val formattedUrl = if (url.startsWith("http://", true) || url.startsWith("https://", true)) url else "https://$url"
+            val request = Request.Builder()
+                .url(formattedUrl)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+                .build()
+            val response = httpClient.newCall(request).execute()
+            if (!response.isSuccessful) return@withContext null
+            val html = response.body?.string() ?: return@withContext null
+            val ogMatch = Regex("""<meta\s+property=["']og:image["']\s+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(html)
+                ?: Regex("""<meta\s+content=["']([^"']+)["']\s+property=["']og:image["']""", RegexOption.IGNORE_CASE).find(html)
+                ?: Regex("""<meta\s+name=["']twitter:image["']\s+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(html)
+                ?: Regex("""<meta\s+content=["']([^"']+)["']\s+name=["']twitter:image["']""", RegexOption.IGNORE_CASE).find(html)
+                ?: Regex("""<img\b[^>]*\bsrc=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(html)
+            val img = ogMatch?.groupValues?.get(1)?.trim() ?: return@withContext null
+            if (img.isNotBlank()) resolveUrl(img, formattedUrl) else null
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun isIgnoredText(text: String): Boolean {

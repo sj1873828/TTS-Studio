@@ -26,48 +26,32 @@ object AudioExportHelper {
                 return
             }
 
-            val header = ByteArray(4)
-            FileInputStream(sourceFile).use { input ->
-                input.read(header)
-            }
+            val pcmLength = sourceFile.length()
+            val byteRate = sampleRate * channels * 2
+            val blockAlign = channels * 2
 
-            val isRiff = header[0] == 'R'.code.toByte() &&
-                    header[1] == 'I'.code.toByte() &&
-                    header[2] == 'F'.code.toByte() &&
-                    header[3] == 'F'.code.toByte()
+            FileOutputStream(destinationFile).use { out ->
+                out.write("RIFF".toByteArray(Charsets.US_ASCII))
+                out.write(intToByteArray((pcmLength + 36).toInt()))
+                out.write("WAVE".toByteArray(Charsets.US_ASCII))
 
-            if (isRiff) {
-                if (sourceFile.absolutePath != destinationFile.absolutePath) {
-                    sourceFile.copyTo(destinationFile, overwrite = true)
-                }
-            } else {
-                val pcmLength = sourceFile.length()
-                val byteRate = sampleRate * channels * 2
-                val blockAlign = channels * 2
+                out.write("fmt ".toByteArray(Charsets.US_ASCII))
+                out.write(intToByteArray(16))
+                out.write(shortToByteArray(1)) // PCM
+                out.write(shortToByteArray(channels.toShort()))
+                out.write(intToByteArray(sampleRate))
+                out.write(intToByteArray(byteRate))
+                out.write(shortToByteArray(blockAlign.toShort()))
+                out.write(shortToByteArray(16))
 
-                FileOutputStream(destinationFile).use { out ->
-                    out.write("RIFF".toByteArray(Charsets.US_ASCII))
-                    out.write(intToByteArray((pcmLength + 36).toInt()))
-                    out.write("WAVE".toByteArray(Charsets.US_ASCII))
+                out.write("data".toByteArray(Charsets.US_ASCII))
+                out.write(intToByteArray(pcmLength.toInt()))
 
-                    out.write("fmt ".toByteArray(Charsets.US_ASCII))
-                    out.write(intToByteArray(16))
-                    out.write(shortToByteArray(1)) // PCM
-                    out.write(shortToByteArray(channels.toShort()))
-                    out.write(intToByteArray(sampleRate))
-                    out.write(intToByteArray(byteRate))
-                    out.write(shortToByteArray(blockAlign.toShort()))
-                    out.write(shortToByteArray(16))
-
-                    out.write("data".toByteArray(Charsets.US_ASCII))
-                    out.write(intToByteArray(pcmLength.toInt()))
-
-                    FileInputStream(sourceFile).use { pcmIn ->
-                        val buffer = ByteArray(8192)
-                        var bytesRead: Int
-                        while (pcmIn.read(buffer).also { bytesRead = it } != -1) {
-                            out.write(buffer, 0, bytesRead)
-                        }
+                FileInputStream(sourceFile).use { pcmIn ->
+                    val buffer = ByteArray(8192)
+                    var bytesRead: Int
+                    while (pcmIn.read(buffer).also { bytesRead = it } != -1) {
+                        out.write(buffer, 0, bytesRead)
                     }
                 }
             }
@@ -79,10 +63,108 @@ object AudioExportHelper {
         }
     }
 
+    data class WavInfo(
+        val sampleRate: Int = 22050,
+        val channels: Int = 1,
+        val dataOffset: Int = 44,
+        val dataLength: Long = 0L
+    )
+
+    /**
+     * Parses the header of a WAV file to find the sample rate, channel count, and start of PCM audio data.
+     */
+    fun parseWavHeader(wavFile: File): WavInfo {
+        if (!wavFile.exists() || wavFile.length() < 12) return WavInfo()
+        try {
+            FileInputStream(wavFile).use { input ->
+                val buffer = ByteArray(1024)
+                val read = input.read(buffer)
+                if (read < 12) return WavInfo()
+
+                val isRiff = buffer[0] == 'R'.code.toByte() &&
+                        buffer[1] == 'I'.code.toByte() &&
+                        buffer[2] == 'F'.code.toByte() &&
+                        buffer[3] == 'F'.code.toByte()
+                if (!isRiff) return WavInfo(dataOffset = 0, dataLength = wavFile.length())
+
+                var channels = 1
+                var sampleRate = 22050
+                var dataOffset = 44
+                var dataLength = wavFile.length() - 44
+
+                var offset = 12
+                while (offset + 8 <= read) {
+                    val chunkId = String(buffer, offset, 4, Charsets.US_ASCII)
+                    val chunkSize = ByteBuffer.wrap(buffer, offset + 4, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+
+                    if (chunkId == "fmt " && offset + 8 + 16 <= read) {
+                        channels = ByteBuffer.wrap(buffer, offset + 10, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt()
+                        sampleRate = ByteBuffer.wrap(buffer, offset + 12, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                    } else if (chunkId == "data") {
+                        dataOffset = offset + 8
+                        dataLength = chunkSize
+                        break
+                    }
+                    offset += (8 + chunkSize.toInt())
+                }
+
+                return WavInfo(
+                    sampleRate = if (sampleRate in 8000..96000) sampleRate else 22050,
+                    channels = if (channels in 1..2) channels else 1,
+                    dataOffset = dataOffset,
+                    dataLength = dataLength
+                )
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error parsing WAV header", e)
+            return WavInfo()
+        }
+    }
+
+    /**
+     * Combines multiple WAV files produced by Android TTS chunks into a single unified file.
+     * Strips headers from individual chunks, merges pure PCM data, and writes a single WAV or encoded audio file.
+     */
+    fun mergeWavChunks(chunkFiles: List<File>, destinationFile: File, format: String, tempPcmFile: File) {
+        var sampleRate = 22050
+        var channels = 1
+
+        FileOutputStream(tempPcmFile).use { outStream ->
+            for ((idx, chunkFile) in chunkFiles.withIndex()) {
+                if (!chunkFile.exists() || chunkFile.length() == 0L) continue
+                val info = parseWavHeader(chunkFile)
+                if (idx == 0) {
+                    sampleRate = info.sampleRate
+                    channels = info.channels
+                }
+
+                FileInputStream(chunkFile).use { inStream ->
+                    // Skip WAV header if present
+                    if (info.dataOffset > 0) {
+                        inStream.skip(info.dataOffset.toLong())
+                    }
+                    val buffer = ByteArray(8192)
+                    var remaining = if (info.dataLength > 0) info.dataLength else Long.MAX_VALUE
+                    while (remaining > 0) {
+                        val toRead = minOf(buffer.size.toLong(), remaining).toInt()
+                        val bytesRead = inStream.read(buffer, 0, toRead)
+                        if (bytesRead <= 0) break
+                        outStream.write(buffer, 0, bytesRead)
+                        if (remaining != Long.MAX_VALUE) {
+                            remaining -= bytesRead
+                        }
+                    }
+                }
+            }
+        }
+
+        exportToFormat(tempPcmFile, destinationFile, format, sampleRate = sampleRate, channels = channels)
+    }
+
     /**
      * Exports synthesized audio to target format: MP3, WAV, M4A, OGG, OPUS.
      */
-    fun exportToFormat(sourceRawFile: File, destinationFile: File, format: String, sampleRate: Int = 22050) {
+    fun exportToFormat(sourceRawFile: File, destinationFile: File, format: String, sampleRate: Int = 22050, channels: Int = 1) {
         val cleanFormat = format.uppercase()
         when (cleanFormat) {
             "M4A" -> {

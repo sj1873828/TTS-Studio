@@ -42,4 +42,10 @@ interface PlaybackHistoryDao {
 
     @Query("SELECT COUNT(*) FROM playback_history")
     fun getHistoryCount(): Flow<Int>
+
+    @Query("UPDATE playback_history SET aiSummary = :summary WHERE id = :id")
+    suspend fun updateAiSummary(id: Long, summary: String?)
+
+    @Query("UPDATE playback_history SET aiSummary = NULL WHERE id = :id")
+    suspend fun clearAiSummary(id: Long)
 }

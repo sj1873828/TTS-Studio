@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -40,6 +41,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -80,6 +83,7 @@ fun HistorialScreen(
     val searchQuery by viewModel.historySearchQuery.collectAsStateWithLifecycle()
     val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
     val isSyncingHistorial by viewModel.isSyncingHistorial.collectAsStateWithLifecycle()
+    val viewingHistorySummaryMap by viewModel.viewingHistorySummaryMap.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     LaunchedEffect(Unit) {
@@ -87,7 +91,33 @@ fun HistorialScreen(
     }
 
     var itemToDelete by remember { mutableStateOf<PlaybackHistoryEntity?>(null) }
+    var summaryToDeleteFromHistory by remember { mutableStateOf<PlaybackHistoryEntity?>(null) }
     var showDeleteAllDialog by remember { mutableStateOf(false) }
+
+    // Delete AI Summary Dialog
+    if (summaryToDeleteFromHistory != null) {
+        AlertDialog(
+            onDismissRequest = { summaryToDeleteFromHistory = null },
+            title = { Text("Eliminar Resumen IA") },
+            text = { Text("¿Deseas eliminar el resumen de IA generado para '${summaryToDeleteFromHistory?.title}'?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        summaryToDeleteFromHistory?.let { viewModel.deleteHistoryAiSummary(it.id) }
+                        summaryToDeleteFromHistory = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Eliminar Resumen")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { summaryToDeleteFromHistory = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
 
     // Delete Single Item Confirmation Dialog
     if (itemToDelete != null) {
@@ -368,11 +398,61 @@ fun HistorialScreen(
                                 }
                             }
 
+                            val hasSummary = !item.aiSummary.isNullOrBlank()
+                            val isShowingSummary = viewingHistorySummaryMap[item.id] == true && hasSummary
+                            val activeText = if (isShowingSummary && hasSummary) item.aiSummary!! else item.text
+
+                            // Toggle between original text and AI summary (if summary exists)
+                            if (hasSummary) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FilterChip(
+                                        selected = !isShowingSummary,
+                                        onClick = { viewModel.toggleHistoryAiView(item.id, false) },
+                                        label = { Text("Texto Original", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.height(28.dp)
+                                    )
+                                    FilterChip(
+                                        selected = isShowingSummary,
+                                        onClick = { viewModel.toggleHistoryAiView(item.id, true) },
+                                        label = { Text("Resumen IA", style = MaterialTheme.typography.labelSmall) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.AutoAwesome,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                        },
+                                        modifier = Modifier.height(28.dp),
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                        )
+                                    )
+                                    Spacer(modifier = Modifier.weight(1f))
+                                    IconButton(
+                                        onClick = { summaryToDeleteFromHistory = item },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "Eliminar solo resumen IA",
+                                            tint = MaterialTheme.colorScheme.outline,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                            }
+
                             // Text preview
                             Text(
-                                text = item.text,
+                                text = activeText,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (isShowingSummary && hasSummary) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -393,7 +473,7 @@ fun HistorialScreen(
                                             if (isCurrentTextPlaying) {
                                                 viewModel.stopTts()
                                             } else {
-                                                viewModel.playHistoryItem(item)
+                                                viewModel.playHistoryItem(item, useSummary = isShowingSummary && hasSummary)
                                             }
                                         },
                                         modifier = Modifier.size(36.dp),
@@ -411,9 +491,10 @@ fun HistorialScreen(
                                     // Generar / Exportar a Audio Button
                                     FilledTonalButton(
                                         onClick = {
+                                            val exportTitle = if (isShowingSummary && hasSummary) "${item.title} (Resumen IA)" else item.title
                                             viewModel.openExportDialog(
-                                                text = item.text,
-                                                customTitle = item.title
+                                                text = activeText,
+                                                customTitle = exportTitle
                                             )
                                         },
                                         shape = RoundedCornerShape(12.dp),
@@ -437,12 +518,26 @@ fun HistorialScreen(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    // AI Summarize Button
+                                    IconButton(
+                                        onClick = { viewModel.summarizeHistoryWithAi(item.id) },
+                                        modifier = Modifier.size(36.dp).testTag("summarize_history_${item.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.AutoAwesome,
+                                            contentDescription = "Resumir con IA",
+                                            tint = if (hasSummary) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outline,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+
                                     // Share Text Button
                                     IconButton(
                                         onClick = {
                                             val sendIntent = Intent().apply {
                                                 action = Intent.ACTION_SEND
-                                                putExtra(Intent.EXTRA_TEXT, "${item.title}\n\n${item.text}")
+                                                val prefix = if (isShowingSummary && hasSummary) "${item.title} (Resumen IA)" else item.title
+                                                putExtra(Intent.EXTRA_TEXT, "$prefix\n\n$activeText")
                                                 type = "text/plain"
                                             }
                                             context.startActivity(Intent.createChooser(sendIntent, "Compartir texto"))

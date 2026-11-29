@@ -10,11 +10,13 @@ import android.widget.Toast
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.OpenAiCompatibleClient
 import com.example.audio.AudioExportHelper
 import com.example.audio.AudioPlayerManager
 import com.example.audio.AudioPlayerState
 import com.example.audio.TtsEngineInfo
 import com.example.audio.TtsManager
+import com.example.audio.TtsPlaybackNotificationHelper
 import com.example.audio.TtsPlaybackState
 import com.example.audio.TtsState
 import com.example.browser.ArticleExtractor
@@ -26,10 +28,14 @@ import com.example.data.local.PlaybackHistoryDao
 import com.example.data.local.PlaybackHistoryEntity
 import com.example.data.local.SavedArticleDao
 import com.example.data.local.SavedArticleEntity
+import com.example.data.repository.AiModelConfig
+import com.example.data.repository.AiModelEntry
 import com.example.data.repository.AppSettingsRepository
 import com.example.data.repository.TelegramConfig
 import com.example.data.repository.TelegramUser
 import com.example.data.repository.WebDavConfig
+import com.example.service.AiSummarizerService
+import com.example.service.ClipboardMonitorService
 import com.example.service.FloatingBubbleService
 import com.example.sync.TelegramSender
 import com.example.sync.WebDavSyncManager
@@ -183,7 +189,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Excluded TTS patterns and characters
     val excludedTtsPatterns: StateFlow<List<String>> = appSettings.excludedTtsPatterns
 
+    // AI Models State
+    val showAiModelsDialog = MutableStateFlow(false)
+    val aiConfig: StateFlow<AiModelConfig> = appSettings.aiConfig
+    val isFetchingAiModels = MutableStateFlow(false)
+    val viewingArticleSummaryMap = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
+    val viewingHistorySummaryMap = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
+    val articlesFilterMode = MutableStateFlow("ALL") // "ALL" vs "AI_SUMMARY"
+    val currentPlayingTitle = MutableStateFlow("TTS Studio")
+    val currentPlayingArticleId = MutableStateFlow<Long?>(null)
+
+    // Clipboard Monitor State
+    val isClipboardMonitorActive: StateFlow<Boolean> = appSettings.isClipboardMonitorActive
+
+    // Fullscreen Article Reader State
+    val activeFullscreenArticle = MutableStateFlow<SavedArticleEntity?>(null)
+    val isRedownloadingReadability = MutableStateFlow(false)
+
     init {
+        instance = this
+
+        // Observe TTS state for media playback notification
+        viewModelScope.launch {
+            ttsState.collect { state ->
+                if (state.playbackState == TtsPlaybackState.PLAYING || state.playbackState == TtsPlaybackState.PAUSED) {
+                    val isPlaying = state.playbackState == TtsPlaybackState.PLAYING
+                    val currentParaText = state.paragraphs.getOrNull(state.currentParagraphIndex) ?: ""
+                    TtsPlaybackNotificationHelper.updateNotification(
+                        context = getApplication(),
+                        title = currentPlayingTitle.value,
+                        currentParagraphIndex = state.currentParagraphIndex,
+                        totalParagraphs = state.paragraphs.size,
+                        paragraphSnippet = currentParaText,
+                        isPlaying = isPlaying,
+                        hasNextArticle = isPlaylistPlaying.value
+                    )
+                } else if (state.playbackState == TtsPlaybackState.IDLE) {
+                    TtsPlaybackNotificationHelper.dismissNotification(getApplication())
+                }
+            }
+        }
+
         ttsManager.onPlaybackCompleted = {
             viewModelScope.launch(Dispatchers.Main) {
                 if (isPlaylistPlaying.value) {
@@ -843,7 +889,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         title: String,
         siteName: String,
         url: String,
-        cleanText: String
+        cleanText: String,
+        imageUrl: String = ""
     ) {
         viewModelScope.launch {
             val entity = SavedArticleEntity(
@@ -851,6 +898,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 siteName = siteName.ifBlank { "Web" },
                 url = url,
                 cleanText = cleanText,
+                imageUrl = imageUrl,
                 dateAdded = System.currentTimeMillis()
             )
             savedArticleDao.insertArticle(entity)
@@ -866,8 +914,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val entity = SavedArticleEntity(
                     title = article.title,
                     siteName = article.siteName,
-                    url = article.url,
+                    url = if (article.url.isNotBlank()) article.url else url,
                     cleanText = article.cleanText,
+                    imageUrl = article.imageUrl,
                     dateAdded = System.currentTimeMillis()
                 )
                 savedArticleDao.insertArticle(entity)
@@ -898,17 +947,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun playSingleSavedArticle(article: SavedArticleEntity) {
-        val list = savedArticles.value
-        val idx = list.indexOfFirst { it.id == article.id }
-        if (idx != -1) {
-            startPlaylistPlayback(idx)
+    fun playSingleSavedArticle(article: SavedArticleEntity, useSummary: Boolean = false) {
+        val shouldPlaySummary = useSummary || (viewingArticleSummaryMap.value[article.id] == true && !article.aiSummary.isNullOrBlank())
+        val textToPlay = if (shouldPlaySummary && !article.aiSummary.isNullOrBlank()) {
+            article.aiSummary
         } else {
-            isPlaylistPlaying.value = false
-            isHistoryPlaying.value = false
-            ttsManager.playText(article.cleanText)
-            showSnackbar("Reproduciendo: ${article.title}")
+            article.cleanText
         }
+        val displayTitle = if (shouldPlaySummary) "${article.title} (Resumen IA)" else article.title
+        currentPlayingTitle.value = displayTitle
+        isPlaylistPlaying.value = false
+        isHistoryPlaying.value = false
+        ttsManager.playText(textToPlay)
+        showSnackbar("Reproduciendo: $displayTitle")
     }
 
     fun startPlaylistPlayback(startIndex: Int = 0) {
@@ -922,7 +973,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         isPlaylistPlaying.value = true
         isHistoryPlaying.value = false
         val article = list[safeIndex]
-        ttsManager.playText(article.cleanText)
+        val isAiFiltered = articlesFilterMode.value == "AI_SUMMARY"
+        val textToPlay = if (isAiFiltered && !article.aiSummary.isNullOrBlank()) article.aiSummary else article.cleanText
+        currentPlayingTitle.value = article.title
+        ttsManager.playText(textToPlay)
         showSnackbar("Reproduciendo ${safeIndex + 1}/${list.size}: ${article.title}")
     }
 
@@ -958,10 +1012,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ttsManager.stop()
     }
 
-    fun exportSingleArticle(article: SavedArticleEntity, format: String = appSettings.defaultAudioFormat.value) {
+    fun exportSingleArticle(article: SavedArticleEntity, useSummary: Boolean = false, format: String = appSettings.defaultAudioFormat.value) {
+        val shouldExportSummary = useSummary || (viewingArticleSummaryMap.value[article.id] == true && !article.aiSummary.isNullOrBlank())
+        val textToExport = if (shouldExportSummary && !article.aiSummary.isNullOrBlank()) {
+            "${article.title} (Resumen IA)\n\n${article.aiSummary}"
+        } else {
+            "${article.title}\n\n${article.cleanText}"
+        }
+        val titleToExport = if (shouldExportSummary) "${article.title}_Resumen_IA" else article.title
         openExportDialog(
-            text = "${article.title}\n\n${article.cleanText}",
-            customTitle = article.title
+            text = textToExport,
+            customTitle = titleToExport
         )
     }
 
@@ -1251,15 +1312,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun playHistoryItem(item: PlaybackHistoryEntity, index: Int = -1) {
+    fun playHistoryItem(item: PlaybackHistoryEntity, index: Int = -1, useSummary: Boolean = false) {
         val list = playbackHistory.value
         val actualIndex = if (index >= 0) index else list.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
         currentHistoryIndex.value = actualIndex
         isHistoryPlaying.value = true
         isPlaylistPlaying.value = false
-        inputText.value = item.text
-        ttsManager.playText(item.text)
-        showSnackbar("Reproduciendo historial: ${item.title}")
+        val shouldPlaySummary = useSummary || (viewingHistorySummaryMap.value[item.id] == true && !item.aiSummary.isNullOrBlank())
+        val textToPlay = if (shouldPlaySummary && !item.aiSummary.isNullOrBlank()) {
+            item.aiSummary
+        } else {
+            item.text
+        }
+        val displayTitle = if (shouldPlaySummary) "${item.title} (Resumen IA)" else item.title
+        currentPlayingTitle.value = displayTitle
+        inputText.value = textToPlay
+        ttsManager.playText(textToPlay)
+        showSnackbar("Reproduciendo historial: $displayTitle")
     }
 
     fun playNextHistoryItem() {
@@ -1488,10 +1557,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     title = cached.title,
                     siteName = cached.siteName,
                     url = cached.url,
-                    cleanText = cached.cleanText
+                    cleanText = cached.cleanText,
+                    imageUrl = cached.imageUrl
                 )
             } else {
                 saveArticleFromUrl(browserUrl.value, autoPlay = false)
+            }
+        }
+    }
+
+    fun loadArticleImageIfMissing(article: SavedArticleEntity) {
+        if (article.imageUrl.isBlank() && article.url.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val foundImg = ArticleExtractor.extractOgImageFromUrl(article.url)
+                if (!foundImg.isNullOrBlank()) {
+                    savedArticleDao.updateArticle(article.copy(imageUrl = foundImg))
+                }
             }
         }
     }
@@ -1603,6 +1684,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         siteName = article.siteName.ifBlank { "Web" },
                         url = finalUrl,
                         cleanText = article.cleanText,
+                        imageUrl = article.imageUrl,
                         dateAdded = System.currentTimeMillis()
                     )
                     savedArticleDao.insertArticle(entity)
@@ -1780,8 +1862,205 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _snackbarMessage.value = null
     }
 
+    // AI Helper Methods
+    fun saveAiConfig(config: AiModelConfig) {
+        appSettings.saveAiConfig(config)
+        showSnackbar("Configuración de IA guardada")
+    }
+
+    fun fetchAiModels(onResult: (List<String>?, String?) -> Unit) {
+        val cfg = aiConfig.value
+        if (cfg.baseUrl.isBlank()) {
+            onResult(null, "Por favor introduce la URL del proveedor")
+            return
+        }
+        isFetchingAiModels.value = true
+        viewModelScope.launch {
+            val res = OpenAiCompatibleClient.fetchModels(cfg.baseUrl, cfg.apiKey)
+            isFetchingAiModels.value = false
+            res.onSuccess { models ->
+                appSettings.saveAiConfig(cfg.copy(availableModels = models))
+                onResult(models, null)
+            }.onFailure { err ->
+                onResult(null, err.localizedMessage ?: "Error al consultar modelos")
+            }
+        }
+    }
+
+    fun addAiPrompt(prompt: String) {
+        appSettings.addAiPrompt(prompt)
+        showSnackbar("Prompt añadido")
+    }
+
+    fun removeAiPrompt(index: Int) {
+        appSettings.removeAiPrompt(index)
+        showSnackbar("Prompt eliminado")
+    }
+
+    fun setFirstAiPrompt(index: Int) {
+        appSettings.setFirstAiPrompt(index)
+        showSnackbar("Prompt establecido como principal (primer prompt)")
+    }
+
+    fun updateAiPrompt(index: Int, newText: String) {
+        appSettings.updateAiPrompt(index, newText)
+        showSnackbar("Prompt actualizado")
+    }
+
+    fun summarizeArticleWithAi(articleId: Long) {
+        AiSummarizerService.startSummarizeArticle(getApplication(), articleId)
+        showSnackbar("Iniciando resumen IA en segundo plano...")
+    }
+
+    fun summarizeHistoryWithAi(historyId: Long) {
+        AiSummarizerService.startSummarizeHistory(getApplication(), historyId)
+        showSnackbar("Iniciando resumen IA en segundo plano...")
+    }
+
+    fun summarizeAllArticlesWithAi() {
+        val toSummarize = savedArticles.value.filter { it.aiSummary.isNullOrBlank() }
+        if (toSummarize.isEmpty()) {
+            showSnackbar("Todos los artículos ya cuentan con resumen IA")
+            return
+        }
+        AiSummarizerService.startSummarizeAllArticles(getApplication())
+        showSnackbar("Resumiendo ${toSummarize.size} artículos en segundo plano...")
+    }
+
+    fun deleteArticleAiSummary(articleId: Long) {
+        viewModelScope.launch {
+            savedArticleDao.clearAiSummary(articleId)
+            val map = viewingArticleSummaryMap.value.toMutableMap()
+            map.remove(articleId)
+            viewingArticleSummaryMap.value = map
+            showSnackbar("Resumen IA eliminado")
+        }
+    }
+
+    fun deleteHistoryAiSummary(historyId: Long) {
+        viewModelScope.launch {
+            playbackHistoryDao.clearAiSummary(historyId)
+            val map = viewingHistorySummaryMap.value.toMutableMap()
+            map.remove(historyId)
+            viewingHistorySummaryMap.value = map
+            showSnackbar("Resumen IA eliminado")
+        }
+    }
+
+    fun toggleArticleAiView(articleId: Long, showSummary: Boolean) {
+        val map = viewingArticleSummaryMap.value.toMutableMap()
+        map[articleId] = showSummary
+        viewingArticleSummaryMap.value = map
+    }
+
+    fun toggleHistoryAiView(historyId: Long, showSummary: Boolean) {
+        val map = viewingHistorySummaryMap.value.toMutableMap()
+        map[historyId] = showSummary
+        viewingHistorySummaryMap.value = map
+    }
+
+    // --- Clipboard Monitor Controls ---
+    fun toggleClipboardMonitor(context: Context) {
+        val currentlyActive = isClipboardMonitorActive.value
+        if (currentlyActive) {
+            ClipboardMonitorService.stop(context)
+            appSettings.setClipboardMonitorActive(false)
+            showSnackbar("Monitor de portapapeles desactivado")
+        } else {
+            ClipboardMonitorService.start(context)
+            appSettings.setClipboardMonitorActive(true)
+            showSnackbar("Monitor de portapapeles activado. Notificación lista en la barra.")
+        }
+    }
+
+    // --- Fullscreen Article Reader & Paragraph Controls ---
+    fun openFullscreenArticle(article: SavedArticleEntity) {
+        activeFullscreenArticle.value = article
+    }
+
+    fun closeFullscreenArticle() {
+        activeFullscreenArticle.value = null
+    }
+
+    fun redownloadArticleWithReadability(article: SavedArticleEntity) {
+        if (article.url.isBlank()) {
+            showSnackbar("El artículo no tiene una URL para volver a descargar.")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            isRedownloadingReadability.value = true
+            showSnackbar("Descargando contenido completo con Readability...")
+            val result = ArticleExtractor.extractFromUrl(article.url)
+            result.fold(
+                onSuccess = { extracted ->
+                    val updated = article.copy(
+                        title = if (extracted.title.isNotBlank()) extracted.title else article.title,
+                        siteName = if (extracted.siteName.isNotBlank()) extracted.siteName else article.siteName,
+                        cleanText = if (extracted.cleanText.isNotBlank()) extracted.cleanText else article.cleanText,
+                        imageUrl = if (extracted.imageUrl.isNotBlank()) extracted.imageUrl else article.imageUrl
+                    )
+                    savedArticleDao.updateArticle(updated)
+                    activeFullscreenArticle.value = updated
+                    showSnackbar("Artículo actualizado con Readability.")
+                },
+                onFailure = { err ->
+                    showSnackbar("Error al descargar con Readability: ${err.message}")
+                }
+            )
+            isRedownloadingReadability.value = false
+        }
+    }
+
+    fun playArticleFromParagraph(article: SavedArticleEntity, paragraphIndex: Int, useSummary: Boolean = false) {
+        val shouldPlaySummary = useSummary || (viewingArticleSummaryMap.value[article.id] == true && !article.aiSummary.isNullOrBlank())
+        val textToPlay = if (shouldPlaySummary && !article.aiSummary.isNullOrBlank()) {
+            article.aiSummary!!
+        } else {
+            article.cleanText
+        }
+        val displayTitle = if (shouldPlaySummary) "${article.title} (Resumen IA)" else article.title
+        currentPlayingTitle.value = displayTitle
+        currentPlayingArticleId.value = article.id
+        isPlaylistPlaying.value = false
+        isHistoryPlaying.value = false
+        ttsManager.playText(textToPlay, startIndex = paragraphIndex)
+        showSnackbar("Reproduciendo párrafo ${paragraphIndex + 1} de: $displayTitle")
+    }
+
+    // --- AI Multi-Model Management ---
+    fun setActiveAiModel(id: String) {
+        appSettings.setActiveAiModel(id)
+        showSnackbar("Modelo de IA activo seleccionado")
+    }
+
+    fun moveAiModelUp(index: Int) {
+        appSettings.moveAiModelUp(index)
+    }
+
+    fun moveAiModelDown(index: Int) {
+        appSettings.moveAiModelDown(index)
+    }
+
+    fun saveOrUpdateAiModel(model: AiModelEntry, makeActive: Boolean = false) {
+        appSettings.saveOrUpdateAiModel(model, makeActive)
+        showSnackbar("Configuración de modelo guardada")
+    }
+
+    fun deleteAiModel(id: String) {
+        appSettings.deleteAiModel(id)
+        showSnackbar("Modelo eliminado")
+    }
+
     override fun onCleared() {
         super.onCleared()
         audioPlayerManager.stop()
+        if (instance == this) {
+            instance = null
+        }
+    }
+
+    companion object {
+        @Volatile
+        var instance: MainViewModel? = null
     }
 }

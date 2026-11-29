@@ -27,12 +27,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.BookmarkRemove
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LibraryBooks
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NavigateBefore
 import androidx.compose.material.icons.filled.NavigateNext
 import androidx.compose.material.icons.filled.Pause
@@ -48,9 +51,13 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -71,12 +78,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audio.TtsPlaybackState
 import com.example.data.local.SavedArticleEntity
@@ -97,14 +107,102 @@ fun SavedArticlesScreen(
     val currentArticleIndex by viewModel.currentPlaylistArticleIndex.collectAsStateWithLifecycle()
     val isSyncingListas by viewModel.isSyncingListas.collectAsStateWithLifecycle()
     val isTtsPlaying = ttsState.playbackState == TtsPlaybackState.PLAYING
+    val viewingArticleSummaryMap by viewModel.viewingArticleSummaryMap.collectAsStateWithLifecycle()
+    val articlesFilterMode by viewModel.articlesFilterMode.collectAsStateWithLifecycle()
+    val activeFullscreenArticle by viewModel.activeFullscreenArticle.collectAsStateWithLifecycle()
+
+    if (activeFullscreenArticle != null) {
+        ArticleFullscreenReaderScreen(
+            article = activeFullscreenArticle!!,
+            viewModel = viewModel,
+            onClose = { viewModel.closeFullscreenArticle() }
+        )
+        return
+    }
 
     LaunchedEffect(Unit) {
         viewModel.checkAndSyncWebDavListasOnOpen()
     }
 
     var articleToDelete by remember { mutableStateOf<SavedArticleEntity?>(null) }
+    var summaryToDeleteFromArticle by remember { mutableStateOf<SavedArticleEntity?>(null) }
     var showDeleteAllArticlesConfirm by remember { mutableStateOf(false) }
+    var showListasMenu by remember { mutableStateOf(false) }
+    var showSummarizeAllDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
+
+    // Summarize ALL Articles Confirmation Dialog
+    if (showSummarizeAllDialog) {
+        val unsummarizedCount = articles.count { it.aiSummary.isNullOrBlank() }
+        AlertDialog(
+            onDismissRequest = { showSummarizeAllDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(32.dp)
+                )
+            },
+            title = { Text("Resumir con IA") },
+            text = {
+                Text(
+                    if (unsummarizedCount > 0)
+                        "¿Deseas resumir automáticamente $unsummarizedCount artículos pendientes con tu modelo de IA? Se ejecutará en segundo plano con notificación activa aunque bloquees la pantalla."
+                    else
+                        "Todos los artículos de tu lista ya cuentan con un resumen generado por IA."
+                )
+            },
+            confirmButton = {
+                if (unsummarizedCount > 0) {
+                    Button(
+                        onClick = {
+                            viewModel.summarizeAllArticlesWithAi()
+                            showSummarizeAllDialog = false
+                        }
+                    ) {
+                        Text("Iniciar ($unsummarizedCount)")
+                    }
+                } else {
+                    Button(onClick = { showSummarizeAllDialog = false }) {
+                        Text("Aceptar")
+                    }
+                }
+            },
+            dismissButton = {
+                if (unsummarizedCount > 0) {
+                    TextButton(onClick = { showSummarizeAllDialog = false }) {
+                        Text("Cancelar")
+                    }
+                }
+            }
+        )
+    }
+
+    // Delete AI Summary Confirmation Dialog
+    if (summaryToDeleteFromArticle != null) {
+        AlertDialog(
+            onDismissRequest = { summaryToDeleteFromArticle = null },
+            title = { Text("Eliminar Resumen IA") },
+            text = { Text("¿Deseas eliminar el resumen de IA generado para '${summaryToDeleteFromArticle?.title}'?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        summaryToDeleteFromArticle?.let { viewModel.deleteArticleAiSummary(it.id) }
+                        summaryToDeleteFromArticle = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Eliminar Resumen")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { summaryToDeleteFromArticle = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
 
     // Delete Confirmation Dialog
     if (articleToDelete != null) {
@@ -206,31 +304,138 @@ fun SavedArticlesScreen(
                     }
                 }
 
-                // Delete all articles trash icon
+                // Play / Pause sequential playback icon button
                 IconButton(
-                    onClick = { showDeleteAllArticlesConfirm = true },
+                    onClick = { viewModel.togglePlaylistPlayPause() },
                     enabled = articles.isNotEmpty(),
-                    modifier = Modifier.size(32.dp).testTag("listas_delete_all_button")
+                    modifier = Modifier.size(32.dp).testTag("listas_play_sequential_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "Eliminar todos los artículos",
-                        tint = if (articles.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                        modifier = Modifier.size(20.dp)
+                        imageVector = if (isTtsPlaying && isPlaylistPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = "Reproducción secuencial de artículos",
+                        tint = if (isPlaylistPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
 
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text(
-                        text = "${articles.size} guardados",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
+                // 3-dots vertical menu icon
+                Box {
+                    IconButton(
+                        onClick = { showListasMenu = true },
+                        modifier = Modifier.size(32.dp).testTag("listas_menu_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "Opciones de lista",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = showListasMenu,
+                        onDismissRequest = { showListasMenu = false }
+                    ) {
+                        // 1. Reproducción secuencial
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (isPlaylistPlaying) "Pausar reproducción secuencial"
+                                    else "Reproducir toda la lista secuencialmente"
+                                )
+                            },
+                            onClick = {
+                                showListasMenu = false
+                                viewModel.togglePlaylistPlayPause()
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (isTtsPlaying && isPlaylistPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            enabled = articles.isNotEmpty()
+                        )
+
+                        // 2. Exportar todos los artículos a audio
+                        DropdownMenuItem(
+                            text = { Text("Exportar toda la lista a audio") },
+                            onClick = {
+                                showListasMenu = false
+                                viewModel.exportAllArticlesToAudio()
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.AudioFile,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary
+                                )
+                            },
+                            enabled = articles.isNotEmpty()
+                        )
+
+                        // 3. Filtrar por resúmenes hechos por IA
+                        val aiCount = articles.count { !it.aiSummary.isNullOrBlank() }
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (articlesFilterMode == "AI_SUMMARY") "Mostrar todos los artículos"
+                                    else "Filtrar por resumen IA ($aiCount)"
+                                )
+                            },
+                            onClick = {
+                                showListasMenu = false
+                                viewModel.articlesFilterMode.value = if (articlesFilterMode == "AI_SUMMARY") "ALL" else "AI_SUMMARY"
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.tertiary
+                                )
+                            }
+                        )
+
+                        // 4. Resumir artículos pendientes con IA
+                        DropdownMenuItem(
+                            text = { Text("Resumir artículos con IA") },
+                            onClick = {
+                                showListasMenu = false
+                                showSummarizeAllDialog = true
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            enabled = articles.isNotEmpty()
+                        )
+
+                        // 5. Eliminar todos los artículos
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    "Eliminar todos los artículos",
+                                    color = if (articles.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                )
+                            },
+                            onClick = {
+                                showListasMenu = false
+                                showDeleteAllArticlesConfirm = true
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = null,
+                                    tint = if (articles.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                )
+                            },
+                            enabled = articles.isNotEmpty()
+                        )
+                    }
                 }
             }
         }
@@ -268,127 +473,170 @@ fun SavedArticlesScreen(
             )
         )
 
-        // 2. Export Entire List to Audio Button
-        FilledTonalButton(
-            onClick = { viewModel.exportAllArticlesToAudio() },
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("export_all_articles_button"),
-            shape = RoundedCornerShape(14.dp),
-            contentPadding = PaddingValues(vertical = 12.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.AudioFile,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "Exportar toda la lista a audio",
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        // 3. Global Playlist Controls Bar (< , Play/Pause , >)
+        // 2. Compact Actions & Sequential Controls Card (Reduced space for maximum article visibility)
         ElevatedCard(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.elevatedCardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
             )
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.PlaylistPlay,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column {
-                        Text(
-                            text = "Reproducción Secuencial",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (articles.isNotEmpty() && isPlaylistPlaying) {
-                            val activeArt = articles.getOrNull(currentArticleIndex)
-                            Text(
-                                text = "Leyendo (${currentArticleIndex + 1}/${articles.size}): ${activeArt?.title ?: ""}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                // Top sub-row: Sequential controls & Export button side by side
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    // Left: Sequential Playback indicator and mini controls
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        // Previous (<)
+                        IconButton(
+                            onClick = { viewModel.playPreviousArticleInPlaylist() },
+                            enabled = articles.isNotEmpty(),
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.NavigateBefore,
+                                contentDescription = "Artículo anterior",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
                             )
-                        } else {
+                        }
+
+                        // Play / Pause
+                        FilledIconButton(
+                            onClick = { viewModel.togglePlaylistPlayPause() },
+                            enabled = articles.isNotEmpty(),
+                            modifier = Modifier.size(34.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primary
+                            )
+                        ) {
+                            Icon(
+                                imageVector = if (isTtsPlaying && isPlaylistPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = "Reproducir / Pausar Lista",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        // Next (>)
+                        IconButton(
+                            onClick = { viewModel.playNextArticleInPlaylist() },
+                            enabled = articles.isNotEmpty(),
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.NavigateNext,
+                                contentDescription = "Siguiente artículo",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (articles.isNotEmpty() && isPlaylistPlaying) "Leyendo ${currentArticleIndex + 1}/${articles.size}" else "Secuencial",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isPlaylistPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    // Right: Compact Export Audio button & Summarize all
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        // Summarize All pending articles with AI
+                        IconButton(
+                            onClick = { showSummarizeAllDialog = true },
+                            modifier = Modifier.size(32.dp).testTag("summarize_all_articles_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = "Resumir artículos con IA",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        // Export Audio List button
+                        FilledTonalButton(
+                            onClick = { viewModel.exportAllArticlesToAudio() },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(32.dp).testTag("export_all_articles_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AudioFile,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "Escuchar todos los artículos seguidos",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "Exportar audio",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
                 }
 
+                // Bottom sub-row: View tabs / filter chips ("Todos" vs "Resumidos IA")
                 Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Previous (<)
-                    IconButton(
-                        onClick = { viewModel.playPreviousArticleInPlaylist() },
-                        enabled = articles.isNotEmpty(),
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.NavigateBefore,
-                            contentDescription = "Artículo anterior",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    val aiCount = articles.count { !it.aiSummary.isNullOrBlank() }
 
-                    // Play / Pause
-                    FilledIconButton(
-                        onClick = { viewModel.togglePlaylistPlayPause() },
-                        enabled = articles.isNotEmpty(),
-                        modifier = Modifier.size(42.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primary
+                    FilterChip(
+                        selected = articlesFilterMode == "ALL",
+                        onClick = { viewModel.articlesFilterMode.value = "ALL" },
+                        label = { Text("Todos (${articles.size})", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.height(28.dp),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
                         )
-                    ) {
-                        Icon(
-                            imageVector = if (isTtsPlaying && isPlaylistPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = "Reproducir / Pausar Lista",
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
+                    )
 
-                    // Next (>)
-                    IconButton(
-                        onClick = { viewModel.playNextArticleInPlaylist() },
-                        enabled = articles.isNotEmpty(),
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.NavigateNext,
-                            contentDescription = "Siguiente artículo",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    FilterChip(
+                        selected = articlesFilterMode == "AI_SUMMARY",
+                        onClick = { viewModel.articlesFilterMode.value = "AI_SUMMARY" },
+                        label = { Text("Resumen IA ($aiCount)", style = MaterialTheme.typography.labelSmall) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        },
+                        modifier = Modifier.height(28.dp),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer
                         )
-                    }
+                    )
                 }
             }
         }
 
         // 4. Articles List
-        if (articles.isEmpty()) {
+        val displayedArticles = remember(articles, articlesFilterMode) {
+            if (articlesFilterMode == "AI_SUMMARY") {
+                articles.filter { !it.aiSummary.isNullOrBlank() }
+            } else {
+                articles
+            }
+        }
+
+        if (displayedArticles.isEmpty()) {
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -400,19 +648,19 @@ fun SavedArticlesScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Bookmark,
+                        imageVector = if (articlesFilterMode == "AI_SUMMARY") Icons.Default.AutoAwesome else Icons.Default.Bookmark,
                         contentDescription = null,
                         modifier = Modifier.size(56.dp),
                         tint = MaterialTheme.colorScheme.outlineVariant
                     )
                     Text(
-                        text = if (searchQuery.isNotEmpty()) "No se encontraron artículos" else "Tu lista está vacía",
+                        text = if (articlesFilterMode == "AI_SUMMARY") "No hay artículos con resumen IA" else if (searchQuery.isNotEmpty()) "No se encontraron artículos" else "Tu lista está vacía",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = if (searchQuery.isNotEmpty()) "Prueba con otra palabra clave" else "Guarda artículos desde el Navegador o comparte enlaces desde otras apps.",
+                        text = if (articlesFilterMode == "AI_SUMMARY") "Toca el icono de varita mágica o estrella IA en cualquier artículo para resumirlo." else if (searchQuery.isNotEmpty()) "Prueba con otra palabra clave" else "Guarda artículos desde el Navegador o comparte enlaces desde otras apps.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.outline,
                         modifier = Modifier.padding(horizontal = 32.dp),
@@ -428,13 +676,21 @@ fun SavedArticlesScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
-                itemsIndexed(articles, key = { _, art -> art.id }) { index, article ->
+                itemsIndexed(displayedArticles, key = { _, art -> art.id }) { index, article ->
                     val isCurrentlyPlaying = isTtsPlaying && isPlaylistPlaying && currentArticleIndex == index
-                    val borderColor = if (isCurrentlyPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
                     val dateFormat = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()) }
                     val formattedDate = remember(article.dateAdded) { dateFormat.format(Date(article.dateAdded)) }
-                    val paragraphCount = remember(article.cleanText) {
-                        article.cleanText.split(Regex("\n{2,}")).filter { it.isNotBlank() }.size.coerceAtLeast(1)
+                    val hasSummary = !article.aiSummary.isNullOrBlank()
+                    val isShowingSummary = viewingArticleSummaryMap[article.id] ?: (articlesFilterMode == "AI_SUMMARY" && hasSummary)
+                    val activeText = if (isShowingSummary && hasSummary) article.aiSummary!! else article.cleanText
+                    val paragraphCount = remember(activeText) {
+                        activeText.split(Regex("\n{2,}")).filter { it.isNotBlank() }.size.coerceAtLeast(1)
+                    }
+
+                    LaunchedEffect(article.id, article.imageUrl, article.url) {
+                        if (article.imageUrl.isBlank() && article.url.isNotBlank()) {
+                            viewModel.loadArticleImageIfMissing(article)
+                        }
                     }
 
                     ElevatedCard(
@@ -492,12 +748,36 @@ fun SavedArticlesScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { viewModel.openFullscreenArticle(article) }
+                                    .testTag("article_title_click_${article.id}")
                             )
+
+                            // Article Image (debajo del título)
+                            if (article.imageUrl.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                AsyncImage(
+                                    model = ImageRequest.Builder(LocalContext.current)
+                                        .data(article.imageUrl)
+                                        .crossfade(true)
+                                        .build(),
+                                    contentDescription = article.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(180.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                        .clickable { viewModel.openFullscreenArticle(article) }
+                                        .testTag("article_image_${article.id}")
+                                )
+                            }
 
                             // Article URL Hyperlink
                             if (article.url.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(4.dp))
+                                Spacer(modifier = Modifier.height(if (article.imageUrl.isNotBlank()) 8.dp else 4.dp))
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -531,14 +811,60 @@ fun SavedArticlesScreen(
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(4.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
 
-                            // Article Snippet
+                            // Toggle between original text and AI summary (if summary exists)
+                            if (hasSummary) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FilterChip(
+                                        selected = !isShowingSummary,
+                                        onClick = { viewModel.toggleArticleAiView(article.id, false) },
+                                        label = { Text("Texto Completo", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.height(28.dp)
+                                    )
+                                    FilterChip(
+                                        selected = isShowingSummary,
+                                        onClick = { viewModel.toggleArticleAiView(article.id, true) },
+                                        label = { Text("Resumen IA", style = MaterialTheme.typography.labelSmall) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.AutoAwesome,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                        },
+                                        modifier = Modifier.height(28.dp),
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                        )
+                                    )
+                                    Spacer(modifier = Modifier.weight(1f))
+                                    IconButton(
+                                        onClick = { summaryToDeleteFromArticle = article },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "Eliminar solo resumen IA",
+                                            tint = MaterialTheme.colorScheme.outline,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                            }
+
+                            // Article Snippet / Summary text
                             Text(
-                                text = article.cleanText.take(160).replace("\n", " "),
+                                text = activeText.take(200).replace("\n", " "),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
+                                color = if (isShowingSummary && hasSummary) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )
 
@@ -551,15 +877,39 @@ fun SavedArticlesScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = "$paragraphCount párrafos • ~${(article.cleanText.length / 900).coerceAtLeast(1)} min lectura",
+                                    text = if (isShowingSummary && hasSummary) "Resumen IA • $paragraphCount párrafos" else "$paragraphCount párrafos • ~${(article.cleanText.length / 900).coerceAtLeast(1)} min",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
 
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    // 1. Play / Listen
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    // 0. Fullscreen Text File / RSS Reader Icon
                                     IconButton(
-                                        onClick = { viewModel.playSingleSavedArticle(article) },
+                                        onClick = { viewModel.openFullscreenArticle(article) },
+                                        modifier = Modifier.size(36.dp).testTag("read_fullscreen_article_${article.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Description,
+                                            contentDescription = "Leer artículo completo en pantalla completa (Modo RSS)",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+
+                                    // AI Summarize Icon Button
+                                    IconButton(
+                                        onClick = { viewModel.summarizeArticleWithAi(article.id) },
+                                        modifier = Modifier.size(36.dp).testTag("summarize_article_${article.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.AutoAwesome,
+                                            contentDescription = "Resumir con IA",
+                                            tint = if (hasSummary) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outline
+                                        )
+                                    }
+
+                                    // 1. Play / Listen (uses summary if selected)
+                                    IconButton(
+                                        onClick = { viewModel.playSingleSavedArticle(article, useSummary = isShowingSummary && hasSummary) },
                                         modifier = Modifier.size(36.dp)
                                     ) {
                                         Icon(
@@ -569,9 +919,9 @@ fun SavedArticlesScreen(
                                         )
                                     }
 
-                                    // 2. Grabar a audio (Export)
+                                    // 2. Grabar a audio (Export) (uses summary if selected)
                                     IconButton(
-                                        onClick = { viewModel.exportSingleArticle(article) },
+                                        onClick = { viewModel.exportSingleArticle(article, useSummary = isShowingSummary && hasSummary) },
                                         modifier = Modifier.size(36.dp)
                                     ) {
                                         Icon(
@@ -586,8 +936,9 @@ fun SavedArticlesScreen(
                                         onClick = {
                                             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                                 type = "text/plain"
-                                                putExtra(Intent.EXTRA_SUBJECT, article.title)
-                                                val shareBody = if (article.url.isNotBlank()) "${article.title}\n\n${article.url}\n\n${article.cleanText}" else "${article.title}\n\n${article.cleanText}"
+                                                val prefix = if (isShowingSummary && hasSummary) "${article.title} (Resumen IA)" else article.title
+                                                putExtra(Intent.EXTRA_SUBJECT, prefix)
+                                                val shareBody = if (article.url.isNotBlank()) "$prefix\n\n${article.url}\n\n$activeText" else "$prefix\n\n$activeText"
                                                 putExtra(Intent.EXTRA_TEXT, shareBody)
                                             }
                                             context.startActivity(Intent.createChooser(shareIntent, "Compartir artículo"))

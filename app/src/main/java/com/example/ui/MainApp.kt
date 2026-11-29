@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.BubbleChart
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ContentPasteGo
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.History
@@ -91,6 +92,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audio.TtsPlaybackState
+import androidx.compose.material.icons.filled.AutoAwesome
+import com.example.ui.components.AiModelsDialog
 import com.example.ui.components.AudioRecordingsSettingsDialog
 import com.example.ui.components.ExportAudioDialog
 import com.example.ui.screens.AjustesScreen
@@ -116,6 +119,7 @@ fun MainApp(viewModel: MainViewModel) {
 
     val showEnginesDialog by viewModel.showEnginesDialog.collectAsStateWithLifecycle()
     val showSettingsDialog by viewModel.showSettingsDialog.collectAsStateWithLifecycle()
+    val showAiModelsDialog by viewModel.showAiModelsDialog.collectAsStateWithLifecycle()
     val showShareOptionsDialog by viewModel.showShareOptionsDialog.collectAsStateWithLifecycle()
     val incomingShareContent by viewModel.incomingShareContent.collectAsStateWithLifecycle()
     val isExtractingShare by viewModel.isExtractingShare.collectAsStateWithLifecycle()
@@ -321,6 +325,16 @@ fun MainApp(viewModel: MainViewModel) {
                     Text("Cerrar")
                 }
             }
+        )
+    }
+
+    // =========================================================================
+    // MODAL: MODELOS DE IA (OpenAI compatible)
+    // =========================================================================
+    if (showAiModelsDialog) {
+        AiModelsDialog(
+            viewModel = viewModel,
+            onDismiss = { viewModel.showAiModelsDialog.value = false }
         )
     }
 
@@ -607,6 +621,39 @@ fun MainApp(viewModel: MainViewModel) {
                         }
                     }
 
+                    // 1.5 Clipboard Monitor Toggle Icon
+                    val isClipboardMonitorActive by viewModel.isClipboardMonitorActive.collectAsStateWithLifecycle()
+                    IconButton(
+                        onClick = { viewModel.toggleClipboardMonitor(context) },
+                        modifier = Modifier.testTag("clipboard_monitor_toggle_button")
+                    ) {
+                        if (isClipboardMonitorActive) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .background(
+                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                        shape = CircleShape
+                                    )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentPaste,
+                                    contentDescription = "Desactivar Monitor de Portapapeles",
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.ContentPaste,
+                                contentDescription = "Activar Monitor de Portapapeles",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
                     // 2. Paste & Play Icon (Pegar y Reproducir)
                     IconButton(
                         onClick = {
@@ -716,6 +763,22 @@ fun MainApp(viewModel: MainViewModel) {
                                 onClick = {
                                     showTopMenu = false
                                     viewModel.showEnginesDialog.value = true
+                                }
+                            )
+
+                            // Modelos de IA
+                            DropdownMenuItem(
+                                text = { Text("Modelos de IA") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                onClick = {
+                                    showTopMenu = false
+                                    viewModel.showAiModelsDialog.value = true
                                 }
                             )
 

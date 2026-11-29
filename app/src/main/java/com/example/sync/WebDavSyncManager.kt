@@ -434,6 +434,7 @@ class WebDavSyncManager(private val context: Context) {
                                 siteName = item.optString("siteName", "Web"),
                                 url = item.optString("url", ""),
                                 cleanText = item.optString("cleanText", ""),
+                                imageUrl = item.optString("imageUrl", ""),
                                 dateAdded = item.optLong("dateAdded", System.currentTimeMillis()),
                                 isRead = item.optBoolean("isRead", false)
                             )
@@ -465,6 +466,7 @@ class WebDavSyncManager(private val context: Context) {
                 artObj.put("siteName", art.siteName)
                 artObj.put("url", art.url)
                 artObj.put("cleanText", art.cleanText)
+                artObj.put("imageUrl", art.imageUrl)
                 artObj.put("dateAdded", art.dateAdded)
                 artObj.put("isRead", art.isRead)
                 articlesArray.put(artObj)

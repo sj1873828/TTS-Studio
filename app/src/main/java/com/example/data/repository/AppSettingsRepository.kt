@@ -58,6 +58,96 @@ data class TtsPreferences(
     val maxBlockChars: Int = 2000
 )
 
+data class AiModelEntry(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val name: String = "",
+    val providerName: String = "OpenAI",
+    val baseUrl: String = "https://api.openai.com/v1",
+    val apiKey: String = "",
+    val selectedModel: String = "gpt-4o-mini",
+    val availableModels: List<String> = listOf("gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo")
+)
+
+val DEFAULT_AI_MODELS = listOf(
+    AiModelEntry(
+        id = "default_openai",
+        name = "OpenAI",
+        providerName = "OpenAI",
+        baseUrl = "https://api.openai.com/v1",
+        apiKey = "",
+        selectedModel = "gpt-4o-mini",
+        availableModels = listOf("gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo", "o1-mini")
+    ),
+    AiModelEntry(
+        id = "default_groq",
+        name = "Groq",
+        providerName = "Groq",
+        baseUrl = "https://api.groq.com/openai/v1",
+        apiKey = "",
+        selectedModel = "llama-3.3-70b-versatile",
+        availableModels = listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768")
+    ),
+    AiModelEntry(
+        id = "default_deepseek",
+        name = "DeepSeek",
+        providerName = "DeepSeek",
+        baseUrl = "https://api.deepseek.com/v1",
+        apiKey = "",
+        selectedModel = "deepseek-chat",
+        availableModels = listOf("deepseek-chat", "deepseek-reasoner")
+    ),
+    AiModelEntry(
+        id = "default_openrouter",
+        name = "OpenRouter",
+        providerName = "OpenRouter",
+        baseUrl = "https://openrouter.ai/api/v1",
+        apiKey = "",
+        selectedModel = "openai/gpt-4o-mini",
+        availableModels = listOf("openai/gpt-4o-mini", "anthropic/claude-3.5-haiku", "google/gemini-flash-1.5")
+    ),
+    AiModelEntry(
+        id = "default_ollama",
+        name = "Ollama Local",
+        providerName = "Ollama",
+        baseUrl = "http://10.0.2.2:11434/v1",
+        apiKey = "",
+        selectedModel = "llama3.2:latest",
+        availableModels = listOf("llama3.2:latest", "mistral:latest", "qwen2.5:latest")
+    )
+)
+
+data class AiModelConfig(
+    val models: List<AiModelEntry> = DEFAULT_AI_MODELS,
+    val activeModelId: String = "default_openai",
+    val providerName: String = "OpenAI",
+    val baseUrl: String = "https://api.openai.com/v1",
+    val apiKey: String = "",
+    val selectedModel: String = "gpt-4o-mini",
+    val availableModels: List<String> = listOf("gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo"),
+    val prompts: List<String> = listOf(
+        "Resume el siguiente texto en español de forma clara, concisa y bien estructurada, destacando las ideas principales y conclusiones clave:"
+    ),
+    val activePromptIndex: Int = 0
+) {
+    val activeModelEntry: AiModelEntry
+        get() = models.find { it.id == activeModelId } ?: models.firstOrNull() ?: AiModelEntry()
+
+    val currentProviderName: String
+        get() = activeModelEntry.providerName.ifBlank { providerName }
+
+    val currentBaseUrl: String
+        get() = activeModelEntry.baseUrl.ifBlank { baseUrl }
+
+    val currentApiKey: String
+        get() = activeModelEntry.apiKey.ifBlank { apiKey }
+
+    val currentSelectedModel: String
+        get() = activeModelEntry.selectedModel.ifBlank { selectedModel }
+
+    val activePrompt: String
+        get() = prompts.getOrNull(activePromptIndex) ?: prompts.firstOrNull() ?: "Resume el siguiente texto:"
+}
+
 class AppSettingsRepository(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences("tts_studio_prefs", Context.MODE_PRIVATE)
@@ -79,6 +169,16 @@ class AppSettingsRepository(context: Context) {
     )
     val isFloatingBubbleActive: StateFlow<Boolean> = _isFloatingBubbleActive.asStateFlow()
 
+    private val _isClipboardMonitorActive = MutableStateFlow(
+        prefs.getBoolean("clipboard_monitor_active", false)
+    )
+    val isClipboardMonitorActive: StateFlow<Boolean> = _isClipboardMonitorActive.asStateFlow()
+
+    fun setClipboardMonitorActive(active: Boolean) {
+        prefs.edit().putBoolean("clipboard_monitor_active", active).apply()
+        _isClipboardMonitorActive.value = active
+    }
+
     private val _localAudioDirectory = MutableStateFlow(
         prefs.getString("local_audio_dir", "") ?: ""
     )
@@ -98,6 +198,9 @@ class AppSettingsRepository(context: Context) {
         prefs.getString("default_browser_url", "https://search.brave.com/") ?: "https://search.brave.com/"
     )
     val defaultBrowserUrl: StateFlow<String> = _defaultBrowserUrl.asStateFlow()
+
+    private val _aiConfig = MutableStateFlow(loadAiConfig())
+    val aiConfig: StateFlow<AiModelConfig> = _aiConfig.asStateFlow()
 
     private val _appTheme = MutableStateFlow(
         com.example.ui.theme.AppTheme.fromId(prefs.getString("app_theme", com.example.ui.theme.AppTheme.CURRENT.id) ?: com.example.ui.theme.AppTheme.CURRENT.id)
@@ -310,6 +413,226 @@ class AppSettingsRepository(context: Context) {
         }
     }
 
+    fun saveAiConfig(config: AiModelConfig) {
+        val json = JSONObject().apply {
+            put("active_model_id", config.activeModelId)
+            val modelsArr = JSONArray()
+            config.models.forEach { m ->
+                val mObj = JSONObject().apply {
+                    put("id", m.id)
+                    put("name", m.name)
+                    put("provider_name", m.providerName)
+                    put("base_url", m.baseUrl)
+                    put("api_key", m.apiKey)
+                    put("selected_model", m.selectedModel)
+                    val avArr = JSONArray()
+                    m.availableModels.forEach { avArr.put(it) }
+                    put("available_models", avArr)
+                }
+                modelsArr.put(mObj)
+            }
+            put("models", modelsArr)
+
+            // Backwards compatibility fields
+            val active = config.activeModelEntry
+            put("provider_name", active.providerName)
+            put("base_url", active.baseUrl)
+            put("api_key", active.apiKey)
+            put("selected_model", active.selectedModel)
+            val avArr = JSONArray()
+            active.availableModels.forEach { avArr.put(it) }
+            put("available_models", avArr)
+
+            val promptsArr = JSONArray()
+            config.prompts.forEach { promptsArr.put(it) }
+            put("prompts", promptsArr)
+            put("active_prompt_index", config.activePromptIndex)
+        }
+        prefs.edit().putString("ai_model_config_json", json.toString()).apply()
+        _aiConfig.value = config
+    }
+
+    fun loadAiConfig(): AiModelConfig {
+        val raw = prefs.getString("ai_model_config_json", null) ?: return AiModelConfig()
+        return try {
+            val obj = JSONObject(raw)
+            val models = mutableListOf<AiModelEntry>()
+            val modelsArr = obj.optJSONArray("models")
+            if (modelsArr != null && modelsArr.length() > 0) {
+                for (i in 0 until modelsArr.length()) {
+                    val mObj = modelsArr.optJSONObject(i) ?: continue
+                    val avModels = mutableListOf<String>()
+                    val avArr = mObj.optJSONArray("available_models")
+                    if (avArr != null) {
+                        for (j in 0 until avArr.length()) avModels.add(avArr.getString(j))
+                    }
+                    models.add(
+                        AiModelEntry(
+                            id = mObj.optString("id", java.util.UUID.randomUUID().toString()),
+                            name = mObj.optString("name", ""),
+                            providerName = mObj.optString("provider_name", "OpenAI"),
+                            baseUrl = mObj.optString("base_url", "https://api.openai.com/v1"),
+                            apiKey = mObj.optString("api_key", ""),
+                            selectedModel = mObj.optString("selected_model", "gpt-4o-mini"),
+                            availableModels = if (avModels.isNotEmpty()) avModels else listOf("gpt-4o-mini", "gpt-4o")
+                        )
+                    )
+                }
+            }
+
+            if (models.isEmpty()) {
+                val legacyApiKey = obj.optString("api_key", "")
+                val legacyBaseUrl = obj.optString("base_url", "https://api.openai.com/v1")
+                val legacyModel = obj.optString("selected_model", "gpt-4o-mini")
+                models.addAll(
+                    DEFAULT_AI_MODELS.map { defaultModel ->
+                        if (defaultModel.id == "default_openai" && legacyApiKey.isNotBlank()) {
+                            defaultModel.copy(apiKey = legacyApiKey, baseUrl = legacyBaseUrl, selectedModel = legacyModel)
+                        } else defaultModel
+                    }
+                )
+            }
+
+            val activeModelId = obj.optString("active_model_id", models.firstOrNull()?.id ?: "default_openai")
+
+            val prompts = mutableListOf<String>()
+            val promptsArr = obj.optJSONArray("prompts")
+            if (promptsArr != null) {
+                for (i in 0 until promptsArr.length()) prompts.add(promptsArr.getString(i))
+            }
+            if (prompts.isEmpty()) {
+                prompts.add("Resume el siguiente texto en español de forma clara, concisa y bien estructurada, destacando las ideas principales y conclusiones clave:")
+            }
+
+            val activeModel = models.find { it.id == activeModelId } ?: models.firstOrNull() ?: AiModelEntry()
+
+            AiModelConfig(
+                models = models,
+                activeModelId = activeModelId,
+                providerName = activeModel.providerName,
+                baseUrl = activeModel.baseUrl,
+                apiKey = activeModel.apiKey,
+                selectedModel = activeModel.selectedModel,
+                availableModels = activeModel.availableModels,
+                prompts = prompts,
+                activePromptIndex = obj.optInt("active_prompt_index", 0)
+            )
+        } catch (e: Exception) {
+            AiModelConfig()
+        }
+    }
+
+    fun setActiveAiModel(modelId: String) {
+        val current = _aiConfig.value
+        val target = current.models.find { it.id == modelId } ?: return
+        val updated = current.copy(
+            activeModelId = modelId,
+            providerName = target.providerName,
+            baseUrl = target.baseUrl,
+            apiKey = target.apiKey,
+            selectedModel = target.selectedModel,
+            availableModels = target.availableModels
+        )
+        saveAiConfig(updated)
+    }
+
+    fun moveAiModelUp(index: Int) {
+        val current = _aiConfig.value
+        if (index <= 0 || index >= current.models.size) return
+        val list = current.models.toMutableList()
+        val item = list.removeAt(index)
+        list.add(index - 1, item)
+        saveAiConfig(current.copy(models = list))
+    }
+
+    fun moveAiModelDown(index: Int) {
+        val current = _aiConfig.value
+        if (index < 0 || index >= current.models.size - 1) return
+        val list = current.models.toMutableList()
+        val item = list.removeAt(index)
+        list.add(index + 1, item)
+        saveAiConfig(current.copy(models = list))
+    }
+
+    fun saveOrUpdateAiModel(model: AiModelEntry, makeActive: Boolean = false) {
+        val current = _aiConfig.value
+        val list = current.models.toMutableList()
+        val existingIndex = list.indexOfFirst { it.id == model.id }
+        if (existingIndex >= 0) {
+            list[existingIndex] = model
+        } else {
+            list.add(model)
+        }
+        val newActiveId = if (makeActive || current.activeModelId == model.id) model.id else current.activeModelId
+        val activeTarget = list.find { it.id == newActiveId } ?: model
+        saveAiConfig(
+            current.copy(
+                models = list,
+                activeModelId = newActiveId,
+                providerName = activeTarget.providerName,
+                baseUrl = activeTarget.baseUrl,
+                apiKey = activeTarget.apiKey,
+                selectedModel = activeTarget.selectedModel,
+                availableModels = activeTarget.availableModels
+            )
+        )
+    }
+
+    fun deleteAiModel(modelId: String) {
+        val current = _aiConfig.value
+        if (current.models.size <= 1) return // Keep at least one
+        val list = current.models.filter { it.id != modelId }
+        val newActiveId = if (current.activeModelId == modelId) list.first().id else current.activeModelId
+        val activeTarget = list.find { it.id == newActiveId } ?: list.first()
+        saveAiConfig(
+            current.copy(
+                models = list,
+                activeModelId = newActiveId,
+                providerName = activeTarget.providerName,
+                baseUrl = activeTarget.baseUrl,
+                apiKey = activeTarget.apiKey,
+                selectedModel = activeTarget.selectedModel,
+                availableModels = activeTarget.availableModels
+            )
+        )
+    }
+
+    fun addAiPrompt(prompt: String) {
+        if (prompt.isBlank()) return
+        val current = _aiConfig.value
+        val updated = current.copy(prompts = current.prompts + prompt.trim())
+        saveAiConfig(updated)
+    }
+
+    fun removeAiPrompt(index: Int) {
+        val current = _aiConfig.value
+        if (index !in current.prompts.indices) return
+        val updatedList = current.prompts.toMutableList().apply { removeAt(index) }
+        val newPrompts = if (updatedList.isEmpty()) {
+            listOf("Resume el siguiente texto en español de forma clara, concisa y bien estructurada, destacando las ideas principales y conclusiones clave:")
+        } else updatedList
+        val newIndex = current.activePromptIndex.coerceIn(0, (newPrompts.size - 1).coerceAtLeast(0))
+        saveAiConfig(current.copy(prompts = newPrompts, activePromptIndex = newIndex))
+    }
+
+    fun setFirstAiPrompt(index: Int) {
+        val current = _aiConfig.value
+        if (index !in current.prompts.indices || index == 0) return
+        val mutable = current.prompts.toMutableList()
+        val item = mutable.removeAt(index)
+        mutable.add(0, item)
+        saveAiConfig(current.copy(prompts = mutable, activePromptIndex = 0))
+    }
+
+    fun updateAiPrompt(index: Int, newText: String) {
+        if (newText.isBlank()) return
+        val current = _aiConfig.value
+        if (index !in current.prompts.indices) return
+        val mutable = current.prompts.toMutableList()
+        mutable[index] = newText.trim()
+        saveAiConfig(current.copy(prompts = mutable))
+    }
+
     fun exportConfigurationJson(): String {
         val root = JSONObject()
         root.put("version", 1)
@@ -352,6 +675,39 @@ class AppSettingsRepository(context: Context) {
         tgObj.put("bot_token", tg.botToken)
         tgObj.put("users_csv", tg.rawUsersCsv)
         root.put("telegram_config", tgObj)
+
+        // AI Configuration
+        val ai = _aiConfig.value
+        val aiObj = JSONObject()
+        aiObj.put("active_model_id", ai.activeModelId)
+        val allModelsArr = JSONArray()
+        ai.models.forEach { m ->
+            val mObj = JSONObject().apply {
+                put("id", m.id)
+                put("name", m.name)
+                put("provider_name", m.providerName)
+                put("base_url", m.baseUrl)
+                put("api_key", m.apiKey)
+                put("selected_model", m.selectedModel)
+                val mAvArr = JSONArray()
+                m.availableModels.forEach { mAvArr.put(it) }
+                put("available_models", mAvArr)
+            }
+            allModelsArr.put(mObj)
+        }
+        aiObj.put("models", allModelsArr)
+        aiObj.put("provider_name", ai.providerName)
+        aiObj.put("base_url", ai.baseUrl)
+        aiObj.put("api_key", ai.apiKey)
+        aiObj.put("selected_model", ai.selectedModel)
+        val aiModelsArr = JSONArray()
+        ai.availableModels.forEach { aiModelsArr.put(it) }
+        aiObj.put("available_models", aiModelsArr)
+        val aiPromptsArr = JSONArray()
+        ai.prompts.forEach { aiPromptsArr.put(it) }
+        aiObj.put("prompts", aiPromptsArr)
+        aiObj.put("active_prompt_index", ai.activePromptIndex)
+        root.put("ai_config", aiObj)
 
         // General
         root.put("default_audio_format", _defaultAudioFormat.value)
@@ -409,6 +765,56 @@ class AppSettingsRepository(context: Context) {
                     rawUsersCsv = tgObj.optString("users_csv", "angel,584622")
                 )
                 saveTelegramConfig(tg)
+            }
+
+            if (root.has("ai_config")) {
+                val aiObj = root.getJSONObject("ai_config")
+                val configuredModels = mutableListOf<AiModelEntry>()
+                val modelsArr = aiObj.optJSONArray("models")
+                if (modelsArr != null) {
+                    for (i in 0 until modelsArr.length()) {
+                        val mObj = modelsArr.optJSONObject(i) ?: continue
+                        val avList = mutableListOf<String>()
+                        val avArr = mObj.optJSONArray("available_models")
+                        if (avArr != null) {
+                            for (j in 0 until avArr.length()) avList.add(avArr.getString(j))
+                        }
+                        configuredModels.add(
+                            AiModelEntry(
+                                id = mObj.optString("id", java.util.UUID.randomUUID().toString()),
+                                name = mObj.optString("name", ""),
+                                providerName = mObj.optString("provider_name", "OpenAI"),
+                                baseUrl = mObj.optString("base_url", "https://api.openai.com/v1"),
+                                apiKey = mObj.optString("api_key", ""),
+                                selectedModel = mObj.optString("selected_model", "gpt-4o-mini"),
+                                availableModels = if (avList.isNotEmpty()) avList else listOf("gpt-4o-mini", "gpt-4o")
+                            )
+                        )
+                    }
+                }
+                if (configuredModels.isEmpty()) {
+                    configuredModels.addAll(DEFAULT_AI_MODELS)
+                }
+                val activeModelId = aiObj.optString("active_model_id", configuredModels.first().id)
+                val activeModel = configuredModels.find { it.id == activeModelId } ?: configuredModels.first()
+
+                val prompts = mutableListOf<String>()
+                val promptsArr = aiObj.optJSONArray("prompts")
+                if (promptsArr != null) {
+                    for (i in 0 until promptsArr.length()) prompts.add(promptsArr.getString(i))
+                }
+                val aiConfig = AiModelConfig(
+                    models = configuredModels,
+                    activeModelId = activeModelId,
+                    providerName = activeModel.providerName,
+                    baseUrl = activeModel.baseUrl,
+                    apiKey = activeModel.apiKey,
+                    selectedModel = activeModel.selectedModel,
+                    availableModels = activeModel.availableModels,
+                    prompts = if (prompts.isNotEmpty()) prompts else listOf("Resume el siguiente texto en español de forma clara, concisa y bien estructurada, destacando las ideas principales y conclusiones clave:"),
+                    activePromptIndex = aiObj.optInt("active_prompt_index", 0)
+                )
+                saveAiConfig(aiConfig)
             }
 
             if (root.has("default_audio_format")) {

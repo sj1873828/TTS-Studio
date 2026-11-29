@@ -11,6 +11,9 @@ data class SavedArticleEntity(
     val siteName: String,
     val url: String,
     val cleanText: String,
+    val imageUrl: String = "",
     val dateAdded: Long = System.currentTimeMillis(),
-    val isRead: Boolean = false
+    val isRead: Boolean = false,
+    val aiSummary: String? = null,
+    val aiSummaryTimestamp: Long = 0L
 )

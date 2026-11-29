@@ -894,18 +894,9 @@ class TtsManager private constructor(private val context: Context) {
             )
             AudioExportNotificationHelper.showProgress(context, safeTitle, 90, chunks.size, chunks.size)
 
-            // Merge all raw PCM chunks
-            java.io.FileOutputStream(tempMergedPcm).use { outStream ->
-                for (chunkFile in chunkFiles) {
-                    if (chunkFile.exists() && chunkFile.length() > 0) {
-                        java.io.FileInputStream(chunkFile).use { inStream ->
-                            inStream.copyTo(outStream)
-                        }
-                    }
-                }
-            }
+            // Merge all raw PCM chunks and write unified audio file with correct header and full duration
+            AudioExportHelper.mergeWavChunks(chunkFiles, finalFile, format, tempMergedPcm)
 
-            AudioExportHelper.exportToFormat(tempMergedPcm, finalFile, format)
             _exportState.value = AudioExportState(
                 isExporting = false,
                 progress = 1f,
@@ -933,40 +924,44 @@ class TtsManager private constructor(private val context: Context) {
     }
 
     private suspend fun synthesizeSingleChunk(chunkText: String, outputFile: File): Result<Unit> =
-        suspendCancellableCoroutine { continuation ->
-            val utteranceId = "chunk_${System.currentTimeMillis()}_${(0..9999).random()}"
-            val params = Bundle().apply {
-                putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
-            }
+        kotlinx.coroutines.withTimeout(60000L) {
+            suspendCancellableCoroutine { continuation ->
+                val utteranceId = "chunk_${System.currentTimeMillis()}_${(0..9999).random()}"
+                val params = Bundle().apply {
+                    putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
+                }
 
-            val listener = object : UtteranceProgressListener() {
-                override fun onStart(id: String?) {}
-                override fun onDone(id: String?) {
-                    if (id == utteranceId) {
-                        continuation.resume(Result.success(Unit))
+                val listener = object : UtteranceProgressListener() {
+                    override fun onStart(id: String?) {}
+                    override fun onDone(id: String?) {
+                        if (id == utteranceId && continuation.isActive) {
+                            continuation.resume(Result.success(Unit))
+                        }
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(id: String?) {
+                        if (id == utteranceId && continuation.isActive) {
+                            continuation.resume(Result.failure(RuntimeException("Error al sintetizar fragmento")))
+                        }
+                    }
+                    override fun onError(id: String?, errorCode: Int) {
+                        if (id == utteranceId && continuation.isActive) {
+                            continuation.resume(Result.failure(RuntimeException("Error síntesis fragmento ($errorCode)")))
+                        }
                     }
                 }
-                @Deprecated("Deprecated in Java")
-                override fun onError(id: String?) {
-                    if (id == utteranceId) {
-                        continuation.resume(Result.failure(RuntimeException("Error al sintetizar fragmento")))
+
+                tts?.setOnUtteranceProgressListener(listener)
+                val res = tts?.synthesizeToFile(chunkText, params, outputFile, utteranceId)
+                if (res != TextToSpeech.SUCCESS) {
+                    if (continuation.isActive) {
+                        continuation.resume(Result.failure(RuntimeException("synthesizeToFile falló ($res)")))
                     }
                 }
-                override fun onError(id: String?, errorCode: Int) {
-                    if (id == utteranceId) {
-                        continuation.resume(Result.failure(RuntimeException("Error síntesis fragmento ($errorCode)")))
-                    }
+
+                continuation.invokeOnCancellation {
+                    outputFile.delete()
                 }
-            }
-
-            tts?.setOnUtteranceProgressListener(listener)
-            val res = tts?.synthesizeToFile(chunkText, params, outputFile, utteranceId)
-            if (res != TextToSpeech.SUCCESS) {
-                continuation.resume(Result.failure(RuntimeException("synthesizeToFile falló ($res)")))
-            }
-
-            continuation.invokeOnCancellation {
-                outputFile.delete()
             }
         }
 

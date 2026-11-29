@@ -12,5 +12,6 @@ data class PlaybackHistoryEntity(
     val source: String = "Lector",
     val timestamp: Long = System.currentTimeMillis(),
     val characterCount: Int = text.length,
-    val isFavorite: Boolean = false
+    val isFavorite: Boolean = false,
+    val aiSummary: String? = null
 )
